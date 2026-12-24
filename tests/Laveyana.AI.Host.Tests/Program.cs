@@ -9,10 +9,18 @@ using Laveyana.AI.Core;
 using Laveyana.AI.IPC;
 using Laveyana.AI.Service;
 
-if (args is ["--child-host", var childPipe])
+if (args is ["--child-host", var childPipe, var childCapacity])
 {
     var childRuntime = new AiRuntime(new AiProviderRegistry([new EchoProvider()]));
-    await new NamedPipeAiServiceHost(childRuntime, new NamedPipeAiServiceOptions(childPipe)).RunAsync();
+    var capacity = int.Parse(childCapacity, System.Globalization.CultureInfo.InvariantCulture);
+    using var lifetime = new CancellationTokenSource();
+    var host = new NamedPipeAiServiceHost(childRuntime,
+        new NamedPipeAiServiceOptions(childPipe, MaximumConcurrentConnections: capacity));
+    var hostTask = host.RunAsync(lifetime.Token);
+    var stopSignal = Task.Run(() => Console.ReadLine());
+    await Task.WhenAny(hostTask, stopSignal);
+    await lifetime.CancelAsync();
+    await hostTask;
     return;
 }
 
@@ -23,7 +31,8 @@ await CheckInstallationDiscoveryAsync();
 await CheckIncompatibleDiscoveryAsync();
 await CheckRemoteConnectFailureAsync();
 await CheckDisconnectAsync();
-await CheckChildProcessAsync();
+await CheckChildProcessAsync(maximumConcurrentConnections: 8, reuseRounds: 1);
+await CheckChildProcessAsync(maximumConcurrentConnections: 1, reuseRounds: 40);
 Console.WriteLine("All host checks passed.");
 
 static async Task CheckSelectionAsync()
@@ -190,11 +199,15 @@ static async Task CheckDisconnectAsync()
     Console.WriteLine("Disconnect cancellation passed.");
 }
 
-static async Task CheckChildProcessAsync()
+static async Task CheckChildProcessAsync(int maximumConcurrentConnections, int reuseRounds)
 {
     var pipe = UniquePipe();
     var processPath = Environment.ProcessPath ?? throw new InvalidOperationException("No executable path.");
-    var start = new ProcessStartInfo(processPath) { UseShellExecute = false };
+    var start = new ProcessStartInfo(processPath)
+    {
+        UseShellExecute = false,
+        RedirectStandardInput = true
+    };
     if (string.Equals(Path.GetFileNameWithoutExtension(processPath), "dotnet", StringComparison.OrdinalIgnoreCase))
     {
         start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
@@ -202,12 +215,13 @@ static async Task CheckChildProcessAsync()
 
     start.ArgumentList.Add("--child-host");
     start.ArgumentList.Add(pipe);
+    start.ArgumentList.Add(maximumConcurrentConnections.ToString(System.Globalization.CultureInfo.InvariantCulture));
     using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start child host.");
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
     try
     {
-        var client = new NamedPipeAiClient(pipe, 500);
+        var client = new NamedPipeAiClient(pipe, 1000);
         while (true)
         {
             timeout.Token.ThrowIfCancellationRequested();
@@ -227,8 +241,14 @@ static async Task CheckChildProcessAsync()
             }
         }
 
-        var models = await client.GetModelsAsync("echo", timeout.Token);
-        Assert(models.Count == 1 && models[0].Id == "model", "Model listing failed across processes.");
+        // Exercise rapid listener recycling across processes. After the readiness
+        // probe succeeds, no connection or handshake is retried.
+        for (var iteration = 0; iteration < reuseRounds; iteration++)
+        {
+            await client.ProbeAsync(timeout.Token);
+            var models = await client.GetModelsAsync("echo", timeout.Token);
+            Assert(models.Count == 1 && models[0].Id == "model", "Model listing failed across processes.");
+        }
 
         var results = new List<AiStreamEvent>();
         await foreach (var streamEvent in client.StreamAsync(CreateRequest("hello IPC"), timeout.Token))
@@ -249,13 +269,21 @@ static async Task CheckChildProcessAsync()
     {
         if (!child.HasExited)
         {
-            child.Kill(entireProcessTree: true);
+            child.StandardInput.Close();
+            try
+            {
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (TimeoutException)
+            {
+                child.Kill(entireProcessTree: true);
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
-
-        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    Console.WriteLine("Separate-process IPC smoke check passed.");
+    Assert(child.ExitCode == 0, $"Child host did not shut down cleanly (code {child.ExitCode}).");
+    Console.WriteLine($"Separate-process IPC smoke check passed ({maximumConcurrentConnections} listeners, {reuseRounds} probe/request cycles).");
 }
 
 static AiRequest CreateRequest(string prompt) =>

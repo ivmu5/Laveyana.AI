@@ -7,11 +7,19 @@ permissions:
   contents: read
 jobs:
   build-and-check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - run: bash scripts/check.sh
+      - if: runner.os == 'Linux'
+        run: bash scripts/check.sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check.ps1
