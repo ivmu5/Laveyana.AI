@@ -27,7 +27,7 @@ Review changes included:
 
 These are prepared tests, not passing-test results.
 
-## Executed verification
+## Initial local verification
 
 - Inspected inter-module public contracts and selected implementation paths.
 - Parsed project, solution and common MSBuild XML; checked project-reference targets.
@@ -37,12 +37,27 @@ These are prepared tests, not passing-test results.
 - Attempted the build via `scripts/check.sh`: blocked because the execution environment
   does not contain the .NET SDK (`dotnet: command not found`).
 
-No successful compilation, runtime test, Android device test, or live ChatGPT account test
-has been established. Do not deploy the prototype with production credentials.
+At this local stage no successful compilation or runtime test was established. No Android device
+test or live ChatGPT account test has been established. Do not deploy the prototype with
+production credentials.
+
+## First GitHub verification
+
+Baseline commit: `a7a789006794b23e385eeadcef274df4ae83a057`.
+[Quick checks run 1](https://github.com/ivmu5/Laveyana.AI/actions/runs/51677815740)
+compiled all nine projects with zero build warnings or errors. All 15 core tests and the
+first seven host-check groups passed. The separate-process test failed while negotiating a
+new named-pipe connection immediately after a successful probe (connection reset by peer).
+The ChatGPT harness was not reached because the original runner stopped at the first failing suite.
+
+The repair retains listening instances for the host lifecycle, adds a rapid reconnect regression
+scenario, and expands the fast CI matrix to both Linux and Windows. All independent test suites
+are executed after a successful build, even if an earlier test suite fails. Verification of
+the repaired revision must be established by the corresponding CI run.
 
 ## Delivery
 
-The initial snapshot has not been published. No repository or pull request was created by this run.
+The baseline source was submitted to GitHub by the repository owner.
 The integration workspace intentionally holds the first provider beside the common contracts;
 provider repository extraction follows a verified contract build and versioned package workflow.
 

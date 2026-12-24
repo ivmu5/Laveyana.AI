@@ -44,47 +44,36 @@ public sealed class NamedPipeAiServiceHost
         }
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        using var slots = new SemaphoreSlim(_options.MaximumConcurrentConnections);
-        var connections = new List<Task>();
-        var firstListener = true;
+        var listeners = new List<NamedPipeServerStream>(_options.MaximumConcurrentConnections);
+        Task[] workers = [];
 
         try
         {
-            while (!lifetime.IsCancellationRequested)
+            // Keep the entire listener pool alive for the lifetime of the host. On Unix,
+            // the last disposed server instance also closes its shared listening socket,
+            // resetting any clients already queued on that socket.
+            for (var index = 0; index < _options.MaximumConcurrentConnections; index++)
             {
-                await slots.WaitAsync(lifetime.Token).ConfigureAwait(false);
-                NamedPipeServerStream? connection = null;
-                try
+                lifetime.Token.ThrowIfCancellationRequested();
+                var pipeOptions = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+                if (index == 0 && OperatingSystem.IsWindows())
                 {
-                    var pipeOptions = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
-                    if (firstListener && OperatingSystem.IsWindows())
-                    {
-                        pipeOptions |= PipeOptions.FirstPipeInstance;
-                    }
-
-                    connection = new NamedPipeServerStream(_options.PipeName, PipeDirection.InOut,
-                        NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                        pipeOptions);
-                    firstListener = false;
-
-                    await connection.WaitForConnectionAsync(lifetime.Token).ConfigureAwait(false);
-
-                    // Each handler owns its connection and concurrency slot.
-                    connections.RemoveAll(task => task.IsCompletedSuccessfully);
-                    connections.Add(HandleConnectionAsync(connection, slots, lifetime.Token));
-                    connection = null;
+                    pipeOptions |= PipeOptions.FirstPipeInstance;
                 }
-                catch
-                {
-                    connection?.Dispose();
-                    slots.Release();
-                    throw;
-                }
+
+                listeners.Add(new NamedPipeServerStream(_options.PipeName, PipeDirection.InOut,
+                    _options.MaximumConcurrentConnections, PipeTransmissionMode.Byte, pipeOptions));
             }
+
+            workers = listeners.Select(listener => RunListenerAsync(listener, lifetime.Token)).ToArray();
+
+            // Workers are persistent. If one unexpectedly stops, shut down all others
+            // and surface any worker fault rather than waiting indefinitely for the pool.
+            await Task.WhenAny(workers).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Normal host shutdown.
+            // Normal cancellation during startup.
         }
         finally
         {
@@ -96,97 +85,163 @@ public sealed class NamedPipeAiServiceHost
                 }
                 finally
                 {
-                    await Task.WhenAll(connections).ConfigureAwait(false);
+                    await Task.WhenAll(workers).ConfigureAwait(false);
                 }
             }
             finally
             {
-                Volatile.Write(ref _running, 0);
+                try
+                {
+                    foreach (var listener in listeners)
+                    {
+                        listener.Dispose();
+                    }
+                }
+                finally
+                {
+                    Volatile.Write(ref _running, 0);
+                }
             }
         }
     }
 
-    private async Task HandleConnectionAsync(
-        NamedPipeServerStream connection,
-        SemaphoreSlim slots,
+    private async Task RunListenerAsync(
+        NamedPipeServerStream listener,
         CancellationToken stoppingToken)
     {
         try
         {
-            await using var ownedConnection = connection;
-
-            try
+            while (!stoppingToken.IsCancellationRequested)
             {
-                AiIpcFrame request;
-                using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+                try
                 {
-                    handshake.CancelAfter(_options.HandshakeTimeoutMilliseconds);
-                    var hello = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
-                    if (hello.Kind != AiIpcFrameKind.Hello ||
-                        hello.Version != AiIpcProtocol.MajorVersion)
-                    {
-                        await AiIpcProtocol.WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Error,
-                            Error: new AiIpcError(AiIpcErrorCode.ProtocolMismatch)), handshake.Token)
-                            .ConfigureAwait(false);
-                        return;
-                    }
-
-                    await AiIpcProtocol.WriteAsync(connection,
-                        new AiIpcFrame(AiIpcFrameKind.HelloAccepted, Version: AiIpcProtocol.MajorVersion),
-                        handshake.Token).ConfigureAwait(false);
-
-                    request = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
+                    await listener.WaitForConnectionAsync(stoppingToken).ConfigureAwait(false);
                 }
-
-                using var operation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                operation.CancelAfter(_options.OperationTimeoutMilliseconds);
-                var disconnectWatcher = WatchDisconnectAsync(connection, operation);
+                catch (UnauthorizedAccessException) when (!OperatingSystem.IsWindows())
+                {
+                    // The Unix current-user check may reject a peer after accepting
+                    // its socket. .NET closes that peer and retains the listener.
+                    continue;
+                }
 
                 try
                 {
-                    await ProcessAsync(connection, request, operation.Token).ConfigureAwait(false);
+                    var terminalResponseSent = await HandleConnectionAsync(listener, stoppingToken)
+                        .ConfigureAwait(false);
+                    if (terminalResponseSent)
+                    {
+                        // DisconnectNamedPipe can discard unread data. Give a well-behaved
+                        // client time to consume the response and close before recycling this
+                        // listener. A peer holding the connection open is still bounded.
+                        await WaitForPeerCloseAsync(listener, stoppingToken).ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
-                    try
-                    {
-                        await operation.CancelAsync().ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        await disconnectWatcher.ConfigureAwait(false);
-                    }
+                    // Disconnect only the accepted connection, never the listening instance.
+                    listener.Disconnect();
                 }
             }
-            catch (OperationCanceledException)
-            {
-                // A disconnected client, a deadline or host shutdown terminates this connection.
-            }
-            catch (IOException)
-            {
-                // A probe intentionally closes the negotiated connection without a request.
-            }
-            catch (AiException exception)
-            {
-                await TrySendErrorAsync(connection,
-                    new AiIpcError(AiIpcErrorCode.RemoteFailure, exception.Code), stoppingToken)
-                    .ConfigureAwait(false);
-            }
-            catch (AiIpcException exception)
-            {
-                await TrySendErrorAsync(connection, new AiIpcError(exception.Code), stoppingToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // Never send backend exception details, credentials or message text to the IPC peer.
-                await TrySendErrorAsync(connection, new AiIpcError(AiIpcErrorCode.RemoteFailure), stoppingToken)
-                    .ConfigureAwait(false);
-            }
         }
-        finally
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            slots.Release();
+            // Normal host shutdown while accepting or processing a connection.
+        }
+    }
+
+    private async Task<bool> HandleConnectionAsync(
+        NamedPipeServerStream connection,
+        CancellationToken stoppingToken)
+    {
+        try
+        {
+            AiIpcFrame request;
+            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
+            {
+                handshake.CancelAfter(_options.HandshakeTimeoutMilliseconds);
+                var hello = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
+                if (hello.Kind != AiIpcFrameKind.Hello ||
+                    hello.Version != AiIpcProtocol.MajorVersion)
+                {
+                    await AiIpcProtocol.WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Error,
+                        Error: new AiIpcError(AiIpcErrorCode.ProtocolMismatch)), handshake.Token)
+                        .ConfigureAwait(false);
+                    return true;
+                }
+
+                await AiIpcProtocol.WriteAsync(connection,
+                    new AiIpcFrame(AiIpcFrameKind.HelloAccepted, Version: AiIpcProtocol.MajorVersion),
+                    handshake.Token).ConfigureAwait(false);
+
+                request = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
+            }
+
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            operation.CancelAfter(_options.OperationTimeoutMilliseconds);
+            var disconnectWatcher = WatchDisconnectAsync(connection, operation);
+
+            try
+            {
+                await ProcessAsync(connection, request, operation.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                try
+                {
+                    await operation.CancelAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    await disconnectWatcher.ConfigureAwait(false);
+                }
+            }
+
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            // A disconnected client, a deadline or host shutdown terminates this connection.
+            return false;
+        }
+        catch (IOException)
+        {
+            // A probe intentionally closes the negotiated connection without a request.
+            return false;
+        }
+        catch (AiException exception)
+        {
+            return await TrySendErrorAsync(connection,
+                new AiIpcError(AiIpcErrorCode.RemoteFailure, exception.Code), stoppingToken)
+                .ConfigureAwait(false);
+        }
+        catch (AiIpcException exception)
+        {
+            return await TrySendErrorAsync(connection, new AiIpcError(exception.Code), stoppingToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // Never send backend exception details, credentials or message text to the IPC peer.
+            return await TrySendErrorAsync(connection, new AiIpcError(AiIpcErrorCode.RemoteFailure), stoppingToken)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask WaitForPeerCloseAsync(
+        Stream connection,
+        CancellationToken stoppingToken)
+    {
+        using var grace = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        grace.CancelAfter(_options.HandshakeTimeoutMilliseconds);
+        try
+        {
+            // A zero-byte read is peer EOF; any additional byte violates the one-request protocol.
+            var buffer = new byte[1];
+            await connection.ReadAsync(buffer.AsMemory(), grace.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException)
+        {
+            // The peer disconnected, or the bounded close grace expired.
         }
     }
 
@@ -283,7 +338,7 @@ public sealed class NamedPipeAiServiceHost
         }
     }
 
-    private static async ValueTask TrySendErrorAsync(
+    private static async ValueTask<bool> TrySendErrorAsync(
         Stream connection,
         AiIpcError error,
         CancellationToken stoppingToken)
@@ -294,11 +349,13 @@ public sealed class NamedPipeAiServiceHost
         {
             await AiIpcProtocol.WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Error, Error: error),
                 timeout.Token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception exception) when (
             exception is IOException or OperationCanceledException or ObjectDisposedException or AiIpcException)
         {
             // Error delivery is best effort; never keep a failed connection alive.
+            return false;
         }
     }
 }
