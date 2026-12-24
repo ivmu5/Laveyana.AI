@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.Core/Laveyana.AI.Core.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.Service/Laveyana.AI.Service.csproj" />
+  </ItemGroup>
+</Project>

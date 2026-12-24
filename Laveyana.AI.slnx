@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
+    <Project Path="src/Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
+    <Project Path="src/Laveyana.AI.Core/Laveyana.AI.Core.csproj" />
+    <Project Path="src/Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />
+    <Project Path="src/Laveyana.AI.Providers.ChatGPT/Laveyana.AI.Providers.ChatGPT.csproj" />
+    <Project Path="src/Laveyana.AI.Service/Laveyana.AI.Service.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Laveyana.AI.Core.Tests/Laveyana.AI.Core.Tests.csproj" />
+    <Project Path="tests/Laveyana.AI.Host.Tests/Laveyana.AI.Host.Tests.csproj" />
+    <Project Path="tests/Laveyana.AI.Providers.ChatGPT.Tests/Laveyana.AI.Providers.ChatGPT.Tests.csproj" />
+  </Folder>
+</Solution>
