@@ -11,7 +11,7 @@ namespace Laveyana.AI.Providers.ChatGPT;
 /// Streams text over the documented, OAuth-authorized ChatGPT plan Responses API.
 /// Each instance is bound to one opaque account-registration identifier.
 /// </summary>
-public sealed class ChatGptProvider : IAiProvider
+public sealed class ChatGptProvider : IAiProvider, IAiAccountBoundProvider
 {
     private static readonly Uri ModelsEndpoint = new("https://api.openai.com/v1/models");
     private static readonly Uri ResponsesEndpoint = new("https://api.openai.com/v1/responses");
@@ -55,6 +55,7 @@ public sealed class ChatGptProvider : IAiProvider
         });
 
     public string Id => "chatgpt";
+    public string AccountId => _accountId;
 
     public async ValueTask<IReadOnlyList<AiModel>> GetModelsAsync(
         CancellationToken cancellationToken = default)
@@ -166,8 +167,7 @@ public sealed class ChatGptProvider : IAiProvider
             string.IsNullOrWhiteSpace(request.ModelId) || request.Messages is null || request.Messages.Count == 0)
             throw new AiException(AiErrorCode.InvalidRequest, "A valid ChatGPT text request is required.");
 
-        if (request.AccountId is not null &&
-            !string.Equals(request.AccountId, _accountId, StringComparison.Ordinal))
+        if (!string.Equals(request.AccountId, _accountId, StringComparison.Ordinal))
             throw new AiException(AiErrorCode.AuthorizationDenied, "The selected ChatGPT account does not match this provider instance.");
 
         if (request.SessionId is not null)

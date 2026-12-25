@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
+  </ItemGroup>
+</Project>

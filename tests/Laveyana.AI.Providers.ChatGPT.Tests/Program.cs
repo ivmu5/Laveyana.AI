@@ -114,6 +114,8 @@ static async Task InvalidSelectionAsync()
 
     await ExpectAiErrorAsync(AiErrorCode.AuthorizationDenied,
         () => CollectAsync(provider.StreamAsync(Request() with { AccountId = "other" })));
+    await ExpectAiErrorAsync(AiErrorCode.AuthorizationDenied,
+        () => CollectAsync(provider.StreamAsync(Request() with { AccountId = null })));
     await ExpectAiErrorAsync(AiErrorCode.CapabilityNotSupported,
         () => CollectAsync(provider.StreamAsync(Request() with { SessionId = "remote-session" })));
     await ExpectAiErrorAsync(AiErrorCode.CapabilityNotSupported,

@@ -62,3 +62,20 @@ The integration workspace intentionally holds the first provider beside the comm
 provider repository extraction follows a verified contract build and versioned package workflow.
 
 The project uses the LavPulse noncommercial license terms adapted for Laveyana.AI.
+
+## R02–R03 development batch
+
+The fast verification matrix now includes the new standalone host and security projects,
+account-bound provider registration, authenticated IPC v2, per-client/provider admission,
+and installation/discovery lifecycle checks. The integration solution has twelve projects.
+
+Prepared coverage includes:
+- 16 core scenario groups, including distinct provider instances and pre-dispatch account rejection.
+- 14 host/IPC scenario groups, including mutual proof, replay/reflection, deny-by-default,
+  account/session grants, queue bounds, cancellation, and the original interprocess regressions.
+- 4 platform scenario groups covering installation metadata, credential files, runtime bindings,
+  and the actual host executable lifecycle.
+- 15 ChatGPT fake-HTTP scenario groups, including explicit account matching.
+
+The CI run for the reviewed batch head is the source of truth for build and runtime results.
+No live provider credential or Android device test is implied by these deterministic checks.

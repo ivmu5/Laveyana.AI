@@ -1,4 +1,5 @@
 using Laveyana.AI.IPC;
+using Laveyana.AI.Security;
 
 namespace Laveyana.AI.Client;
 
@@ -23,10 +24,11 @@ public sealed class NamedPipeServiceDiscovery : IAiServiceDiscovery
     public NamedPipeServiceDiscovery(
         string pipeName,
         IAiInstallationProbe installation,
-        int connectTimeoutMilliseconds = 1500)
+        int connectTimeoutMilliseconds = 1500,
+        AiClientCredential? credential = null)
     {
         ArgumentNullException.ThrowIfNull(installation);
-        _client = new NamedPipeAiClient(pipeName, connectTimeoutMilliseconds);
+        _client = new NamedPipeAiClient(pipeName, connectTimeoutMilliseconds, credential);
         _installation = installation;
     }
 

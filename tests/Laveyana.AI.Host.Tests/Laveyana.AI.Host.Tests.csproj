@@ -12,5 +12,6 @@
     <ProjectReference Include="../../src/Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
     <ProjectReference Include="../../src/Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />
     <ProjectReference Include="../../src/Laveyana.AI.Service/Laveyana.AI.Service.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.Security/Laveyana.AI.Security.csproj" />
   </ItemGroup>
 </Project>

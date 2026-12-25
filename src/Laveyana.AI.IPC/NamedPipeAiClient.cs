@@ -1,5 +1,7 @@
 using System.IO.Pipes;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using Laveyana.AI.Security;
 using Laveyana.AI.Abstractions;
 
 namespace Laveyana.AI.IPC;
@@ -9,13 +11,15 @@ public sealed class NamedPipeAiClient : IAiClient
 {
     private readonly string _pipeName;
     private readonly int _connectTimeoutMilliseconds;
+    private readonly AiClientCredential? _credential;
 
-    public NamedPipeAiClient(string pipeName, int connectTimeoutMilliseconds = 1500)
+    public NamedPipeAiClient(string pipeName, int connectTimeoutMilliseconds = 1500, AiClientCredential? credential = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pipeName);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(connectTimeoutMilliseconds);
         _pipeName = pipeName;
         _connectTimeoutMilliseconds = connectTimeoutMilliseconds;
+        _credential = credential;
     }
 
     public async ValueTask ProbeAsync(CancellationToken cancellationToken = default)
@@ -126,17 +130,7 @@ public sealed class NamedPipeAiClient : IAiClient
             handshake.CancelAfter(_connectTimeoutMilliseconds);
             try
             {
-                await WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Hello,
-                    Version: AiIpcProtocol.MajorVersion), handshake.Token).ConfigureAwait(false);
-                var frame = await ReadAsync(connection, handshake.Token).ConfigureAwait(false);
-                ThrowRemoteError(frame);
-
-                if (frame.Kind != AiIpcFrameKind.HelloAccepted ||
-                    frame.Version != AiIpcProtocol.MajorVersion)
-                {
-                    throw new AiIpcException(AiIpcErrorCode.ProtocolMismatch,
-                        "The local service uses an incompatible IPC protocol.");
-                }
+                await AuthenticateAsync(connection, handshake.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -149,6 +143,59 @@ public sealed class NamedPipeAiClient : IAiClient
         {
             connection.Dispose();
             throw;
+        }
+    }
+
+    private async ValueTask AuthenticateAsync(Stream connection, CancellationToken cancellationToken)
+    {
+        if (_credential is null)
+        {
+            // Connect first to distinguish an absent installation from an existing service
+            // that cannot be used without explicitly provisioned credentials.
+            throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Service credentials are required.");
+        }
+
+        var clientNonce = RandomNumberGenerator.GetBytes(AiClientCredential.NonceSize);
+        await WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Hello,
+            Version: AiIpcProtocol.MajorVersion,
+            ClientId: _credential.ClientId,
+            ClientNonce: clientNonce), cancellationToken).ConfigureAwait(false);
+
+        var challenge = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        ThrowHandshakeError(challenge);
+        if (challenge.Kind != AiIpcFrameKind.AuthChallenge ||
+            challenge.Version != AiIpcProtocol.MajorVersion)
+        {
+            throw new AiIpcException(AiIpcErrorCode.ProtocolMismatch,
+                "The local service uses an incompatible IPC protocol.");
+        }
+
+        if (challenge.ServerNonce is not { Length: AiClientCredential.NonceSize } ||
+            challenge.Proof is not { Length: AiClientCredential.ProofSize } ||
+            challenge.ClientId is not null || challenge.ClientNonce is not null ||
+            challenge.ProviderId is not null || challenge.Request is not null ||
+            challenge.Models is not null || challenge.Event is not null || challenge.Error is not null ||
+            !_credential.VerifyServerProof(clientNonce, challenge.ServerNonce, challenge.Proof))
+        {
+            // Never disclose a client proof to a peer that did not prove its credential.
+            throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Service authentication failed.");
+        }
+
+        await WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.AuthProof,
+            Version: AiIpcProtocol.MajorVersion,
+            Proof: _credential.CreateClientProof(clientNonce, challenge.ServerNonce)), cancellationToken)
+            .ConfigureAwait(false);
+
+        var accepted = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        ThrowHandshakeError(accepted);
+        if (accepted.Kind != AiIpcFrameKind.HelloAccepted ||
+            accepted.Version != AiIpcProtocol.MajorVersion ||
+            accepted.ClientId is not null || accepted.ClientNonce is not null ||
+            accepted.ServerNonce is not null || accepted.Proof is not null ||
+            accepted.ProviderId is not null || accepted.Request is not null ||
+            accepted.Models is not null || accepted.Event is not null || accepted.Error is not null)
+        {
+            throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Service authentication failed.");
         }
     }
 
@@ -184,6 +231,24 @@ public sealed class NamedPipeAiClient : IAiClient
             cancellationToken.ThrowIfCancellationRequested();
             throw new AiIpcException(AiIpcErrorCode.TransportFailure, "IPC connection was interrupted.", exception);
         }
+    }
+
+    private static void ThrowHandshakeError(AiIpcFrame frame)
+    {
+        if (frame.Kind != AiIpcFrameKind.Error)
+        {
+            return;
+        }
+
+        // The peer is not mutually authenticated yet. Provider-level failures and
+        // locally meaningful connection-unavailable codes cannot be accepted from it.
+        var code = frame.Error?.Code switch
+        {
+            AiIpcErrorCode.ProtocolMismatch => AiIpcErrorCode.ProtocolMismatch,
+            AiIpcErrorCode.AccessDenied => AiIpcErrorCode.AccessDenied,
+            _ => AiIpcErrorCode.TransportFailure
+        };
+        throw new AiIpcException(code, "IPC authentication failed.");
     }
 
     private static void ThrowRemoteError(AiIpcFrame frame)
