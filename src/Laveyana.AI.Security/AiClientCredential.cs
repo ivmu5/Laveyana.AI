@@ -1,12 +1,15 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Laveyana.AI.Security;
 
 /// <summary>A provisioned, per-application shared credential for the local service.</summary>
 /// <remarks>The secret is copied and never exposed through properties or serialization.
 /// The owner must securely provision and store it outside the IPC protocol.</remarks>
+[JsonConverter(typeof(AiClientCredentialJsonConverter))]
 public sealed class AiClientCredential
 {
     public const int KeySize = 32;
@@ -92,4 +95,16 @@ public sealed class AiClientCredential
         serverNonce.CopyTo(transcript[offset..]);
         return HMACSHA256.HashData(_key, transcript);
     }
+}
+
+/// <summary>Forbids accidental serialization of an in-memory credential.</summary>
+internal sealed class AiClientCredentialJsonConverter : JsonConverter<AiClientCredential>
+{
+    public AiClientCredentialJsonConverter() { }
+
+    public override AiClientCredential Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Client credentials must be loaded through their protected credential store.");
+
+    public override void Write(Utf8JsonWriter writer, AiClientCredential value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Client credentials cannot be serialized.");
 }

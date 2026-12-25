@@ -125,6 +125,8 @@ static async Task RunLifecycleChecksAsync()
         var discovery = new InstalledAiServiceDiscovery(store, credential, 500);
         Check.Equal(AiServiceStatus.Unavailable, (await discovery.DiscoverAsync()).Status);
 
+        // The start CLI must exit and close both captured streams even while the detached
+        // service is still running. Inherited Windows handles used to hold those pipes open.
         await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running");
         await RunCliAsync(host, directory.Path, "status", [], "running");
         await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running"); // Idempotent.
@@ -212,10 +214,13 @@ static async Task RunCliAsync(string host, string directory, string command, str
     var outputTask = process.StandardOutput.ReadToEndAsync();
     var errorsTask = process.StandardError.ReadToEndAsync();
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+    var phase = "CLI process exit";
     try
     {
         await process.WaitForExitAsync(deadline.Token);
+        phase = "standard output EOF";
         var output = await outputTask.WaitAsync(deadline.Token);
+        phase = "standard error EOF";
         var error = await errorsTask.WaitAsync(deadline.Token);
         if (!ignoreExitCode && process.ExitCode != expectedExitCode)
         {
@@ -234,7 +239,8 @@ static async Task RunCliAsync(string host, string directory, string command, str
         {
             process.Kill(entireProcessTree: false);
         }
-        throw new TimeoutException($"Host {command} did not complete.");
+        throw new TimeoutException($"Host {command} timed out waiting for {phase}; " +
+            $"exited={process.HasExited}, stdoutCompleted={outputTask.IsCompleted}, stderrCompleted={errorsTask.IsCompleted}.");
     }
 }
 

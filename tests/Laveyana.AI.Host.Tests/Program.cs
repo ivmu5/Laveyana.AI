@@ -329,8 +329,23 @@ static void CheckCredentialProofs()
     serverNonce[0] ^= 1;
     Assert(!credential.VerifyClientProof(clientNonce, serverNonce, clientProof), "Nonce change ignored.");
     Assert(!credential.VerifyServerProof(clientNonce, serverNonce, [1]), "Malformed proof accepted.");
-    Assert(JsonSerializer.Serialize(credential) == "{\"ClientId\":\"fixture\"}",
-        "Serialization exposed more than the public credential identity.");
+    Assert(credential.ClientId == "fixture", "The public credential identity was lost.");
+    try
+    {
+        _ = JsonSerializer.Serialize(credential);
+        throw new InvalidOperationException("The secret-bearing credential was serializable.");
+    }
+    catch (NotSupportedException)
+    {
+        // In-memory credentials have no JSON contract. Only the protected store owns a DTO.
+    }
+
+    try
+    {
+        _ = JsonSerializer.Deserialize<AiClientCredential>("{}");
+        throw new InvalidOperationException("A credential could be constructed by direct deserialization.");
+    }
+    catch (NotSupportedException) { }
     try
     {
         _ = new AiServiceAccessControl([], [

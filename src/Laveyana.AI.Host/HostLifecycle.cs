@@ -25,7 +25,7 @@ internal sealed record HostLaunchTarget(string ExecutablePath, string? AssemblyP
             string.Equals(AssemblyPath, manifest.HostAssemblyPath, comparison);
     }
 
-    public ProcessStartInfo CreateServeStartInfo(string directory, bool enableTestFixture)
+    private ProcessStartInfo CreateServeStartInfo(string directory, bool enableTestFixture)
     {
         var startInfo = new ProcessStartInfo(ExecutablePath)
         {
@@ -48,6 +48,21 @@ internal sealed record HostLaunchTarget(string ExecutablePath, string? AssemblyP
             startInfo.ArgumentList.Add("--test-fixture");
         }
         return startInfo;
+    }
+
+    public Process StartDetached(string directory, bool enableTestFixture)
+    {
+        var startInfo = CreateServeStartInfo(directory, enableTestFixture);
+        // The child's own redirected streams do not prevent inheriting the short-lived
+        // CLI's originals on Windows. In particular, a host must not hold its caller's
+        // output-pipe write handles open for the entire server lifetime.
+        if (OperatingSystem.IsWindows())
+        {
+            using var inheritance = WindowsStandardHandleInheritance.Suppress();
+            return Process.Start(startInfo) ?? throw new InvalidOperationException("Host process could not be started.");
+        }
+
+        return Process.Start(startInfo) ?? throw new InvalidOperationException("Host process could not be started.");
     }
 }
 
@@ -101,8 +116,7 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
 
         // If another CLI is starting the same host, let it complete rather than killing a PID.
         using var process = IsLockFree()
-            ? Process.Start(target.CreateServeStartInfo(store.InstallationDirectory, enableTestFixture)) ??
-                throw new InvalidOperationException("Host process could not be started.")
+            ? target.StartDetached(store.InstallationDirectory, enableTestFixture)
             : null;
         process?.StandardInput.Close();
         var stopwatch = Stopwatch.StartNew();
