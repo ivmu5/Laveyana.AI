@@ -1,4 +1,6 @@
 using System.IO.Pipes;
+using System.Security.Cryptography;
+using Laveyana.AI.Security;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.IPC;
 
@@ -12,15 +14,18 @@ public sealed record NamedPipeAiServiceOptions(
 
 /// <summary>
 /// A composable per-user IPC host. Caller supplies the same runtime used for embedded operation.
-/// Application-level identity and account permissions are not implemented by this MVP.
+/// Every connection must authenticate using a provisioned application credential.
+/// Requests are authorized and admitted before the runtime is invoked.
 /// </summary>
 public sealed class NamedPipeAiServiceHost
 {
     private readonly IAiClient _runtime;
     private readonly NamedPipeAiServiceOptions _options;
+    private readonly AiServiceAccessControl? _accessControl;
     private int _running;
 
-    public NamedPipeAiServiceHost(IAiClient runtime, NamedPipeAiServiceOptions options)
+    public NamedPipeAiServiceHost(IAiClient runtime, NamedPipeAiServiceOptions options,
+        AiServiceAccessControl? accessControl = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(options);
@@ -34,6 +39,7 @@ public sealed class NamedPipeAiServiceHost
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.OperationTimeoutMilliseconds);
         _runtime = runtime;
         _options = options;
+        _accessControl = accessControl;
     }
 
     public async Task RunAsync(CancellationToken stoppingToken = default)
@@ -156,23 +162,11 @@ public sealed class NamedPipeAiServiceHost
         try
         {
             AiIpcFrame request;
+            AiServiceClientRegistration client;
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken))
             {
                 handshake.CancelAfter(_options.HandshakeTimeoutMilliseconds);
-                var hello = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
-                if (hello.Kind != AiIpcFrameKind.Hello ||
-                    hello.Version != AiIpcProtocol.MajorVersion)
-                {
-                    await AiIpcProtocol.WriteAsync(connection, new AiIpcFrame(AiIpcFrameKind.Error,
-                        Error: new AiIpcError(AiIpcErrorCode.ProtocolMismatch)), handshake.Token)
-                        .ConfigureAwait(false);
-                    return true;
-                }
-
-                await AiIpcProtocol.WriteAsync(connection,
-                    new AiIpcFrame(AiIpcFrameKind.HelloAccepted, Version: AiIpcProtocol.MajorVersion),
-                    handshake.Token).ConfigureAwait(false);
-
+                client = await AuthenticateAsync(connection, handshake.Token).ConfigureAwait(false);
                 request = await AiIpcProtocol.ReadAsync(connection, handshake.Token).ConfigureAwait(false);
             }
 
@@ -182,7 +176,7 @@ public sealed class NamedPipeAiServiceHost
 
             try
             {
-                await ProcessAsync(connection, request, operation.Token).ConfigureAwait(false);
+                await ProcessAsync(connection, client, request, operation.Token).ConfigureAwait(false);
             }
             finally
             {
@@ -227,6 +221,51 @@ public sealed class NamedPipeAiServiceHost
         }
     }
 
+    private async ValueTask<AiServiceClientRegistration> AuthenticateAsync(
+        Stream connection,
+        CancellationToken cancellationToken)
+    {
+        var hello = await AiIpcProtocol.ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        if (hello.Kind == AiIpcFrameKind.Hello && hello.Version != AiIpcProtocol.MajorVersion)
+        {
+            throw new AiIpcException(AiIpcErrorCode.ProtocolMismatch, "Incompatible IPC version.");
+        }
+
+        var client = _accessControl?.FindClient(hello.ClientId);
+        if (hello.Kind != AiIpcFrameKind.Hello || hello.Version != AiIpcProtocol.MajorVersion ||
+            client is null || hello.ClientNonce is not { Length: AiClientCredential.NonceSize } ||
+            hello.ServerNonce is not null || hello.Proof is not null ||
+            hello.ProviderId is not null || hello.Request is not null ||
+            hello.Models is not null || hello.Event is not null || hello.Error is not null)
+        {
+            throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
+        }
+
+        var serverNonce = RandomNumberGenerator.GetBytes(AiClientCredential.NonceSize);
+        await AiIpcProtocol.WriteAsync(connection,
+            new AiIpcFrame(AiIpcFrameKind.AuthChallenge,
+                Version: AiIpcProtocol.MajorVersion,
+                ServerNonce: serverNonce,
+                Proof: client.Credential.CreateServerProof(hello.ClientNonce, serverNonce)),
+            cancellationToken).ConfigureAwait(false);
+
+        var proof = await AiIpcProtocol.ReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        if (proof.Kind != AiIpcFrameKind.AuthProof || proof.Version != AiIpcProtocol.MajorVersion ||
+            proof.Proof is not { Length: AiClientCredential.ProofSize } ||
+            proof.ClientId is not null || proof.ClientNonce is not null || proof.ServerNonce is not null ||
+            proof.ProviderId is not null || proof.Request is not null ||
+            proof.Models is not null || proof.Event is not null || proof.Error is not null ||
+            !client.Credential.VerifyClientProof(hello.ClientNonce, serverNonce, proof.Proof))
+        {
+            throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
+        }
+
+        await AiIpcProtocol.WriteAsync(connection,
+            new AiIpcFrame(AiIpcFrameKind.HelloAccepted, Version: AiIpcProtocol.MajorVersion),
+            cancellationToken).ConfigureAwait(false);
+        return client;
+    }
+
     private async ValueTask WaitForPeerCloseAsync(
         Stream connection,
         CancellationToken stoppingToken)
@@ -247,12 +286,25 @@ public sealed class NamedPipeAiServiceHost
 
     private async ValueTask ProcessAsync(
         Stream stream,
+        AiServiceClientRegistration client,
         AiIpcFrame request,
         CancellationToken cancellationToken)
     {
+        if (request.Version != 0 || request.ClientId is not null ||
+            request.ClientNonce is not null || request.ServerNonce is not null || request.Proof is not null ||
+            request.Models is not null || request.Event is not null || request.Error is not null)
+        {
+            throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid IPC operation envelope.");
+        }
+
+        // The principal comes only from the completed mutual authentication. A request
+        // cannot change the client or attach independent credentials.
         switch (request.Kind)
         {
-            case AiIpcFrameKind.GetModels when !string.IsNullOrWhiteSpace(request.ProviderId):
+            case AiIpcFrameKind.GetModels when !string.IsNullOrWhiteSpace(request.ProviderId) && request.Request is null:
+            {
+                using var admission = await _accessControl!.AcquireCatalogAsync(client, request.ProviderId, cancellationToken)
+                    .ConfigureAwait(false);
                 var models = await _runtime.GetModelsAsync(request.ProviderId, cancellationToken)
                     .ConfigureAwait(false);
                 if (models is null ||
@@ -267,10 +319,15 @@ public sealed class NamedPipeAiServiceHost
                     new AiIpcFrame(AiIpcFrameKind.Models, Models: models), cancellationToken)
                     .ConfigureAwait(false);
                 return;
+            }
 
-            case AiIpcFrameKind.Stream when request.Request is not null:
+            case AiIpcFrameKind.Stream when request.Request is not null && request.ProviderId is null:
+            {
+                using var admission = await _accessControl!.AcquireStreamAsync(client, request.Request, cancellationToken)
+                    .ConfigureAwait(false);
                 await StreamResponseAsync(stream, request.Request, cancellationToken).ConfigureAwait(false);
                 return;
+            }
 
             default:
                 throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid IPC request.");

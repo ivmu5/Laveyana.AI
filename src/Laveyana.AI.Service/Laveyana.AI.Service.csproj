@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="../Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
     <ProjectReference Include="../Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Security/Laveyana.AI.Security.csproj" />
   </ItemGroup>
 </Project>

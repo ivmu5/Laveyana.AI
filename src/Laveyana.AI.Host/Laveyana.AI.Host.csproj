@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Core/Laveyana.AI.Core.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Security/Laveyana.AI.Security.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Service/Laveyana.AI.Service.csproj" />
+  </ItemGroup>
+</Project>

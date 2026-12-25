@@ -37,6 +37,13 @@ public sealed class AiRuntime : IAiClient
         cancellationToken.ThrowIfCancellationRequested();
         var snapshot = ValidateAndSnapshot(request);
         var provider = _registry.GetProvider(snapshot.ProviderId);
+        if (provider is IAiAccountBoundProvider bound &&
+            !StringComparer.Ordinal.Equals(bound.AccountId, snapshot.AccountId))
+        {
+            throw new AiException(AiErrorCode.AuthorizationDenied,
+                "The request account binding does not match the selected provider instance.");
+        }
+
         var models = await ReadModelsAsync(provider, cancellationToken).ConfigureAwait(false);
         var model = models.FirstOrDefault(candidate =>
             StringComparer.Ordinal.Equals(candidate.Id, snapshot.ModelId))

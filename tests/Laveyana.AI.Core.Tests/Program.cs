@@ -8,6 +8,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Fresh catalog and explicit invocations", FreshCatalogAsync),
     ("Unknown provider and model", UnknownSelectionAsync),
     ("Duplicate registration", DuplicateProviderAsync),
+    ("Independent provider instance accounts", ProviderInstanceAccountsAsync),
     ("Model capability rejection before dispatch", CapabilityRejectionAsync),
     ("Reserved capability rejection before dispatch", ReservedCapabilityAsync),
     ("Request validation before dispatch", InvalidRequestAsync),
@@ -227,6 +228,30 @@ static async Task ProviderErrorAsync()
     Check(provider.Dispatches == 1 && provider.Disposals == 1, "Provider error was retried or leaked.");
 }
 
+static async Task ProviderInstanceAccountsAsync()
+{
+    var first = new TestProvider();
+    var second = new TestProvider();
+    var runtime = new AiRuntime(new AiProviderRegistry([
+        new AiProviderInstance("test/first", first, "first"),
+        new AiProviderInstance("test/second", second, "second")
+    ]));
+
+    await ExpectedErrorAsync(AiErrorCode.AuthorizationDenied,
+        () => CollectAsync(runtime.StreamAsync(Request("test/first") with { AccountId = "second" })));
+    await ExpectedErrorAsync(AiErrorCode.AuthorizationDenied,
+        () => CollectAsync(runtime.StreamAsync(Request("test/first"))));
+    Check(first.CatalogReads == 0 && first.Dispatches == 0, "A mismatched account accessed a provider.");
+
+    await CollectAsync(runtime.StreamAsync(Request("test/first") with { AccountId = "first" }));
+    await CollectAsync(runtime.StreamAsync(Request("test/second") with { AccountId = "second" }));
+    Check(first.Dispatches == 1 && second.Dispatches == 1, "The two instances were not isolated.");
+    Check(first.LastRequest is { ProviderId: "test", AccountId: "first" },
+        "The first instance did not preserve the provider/account binding.");
+    Check(second.LastRequest is { ProviderId: "test", AccountId: "second" },
+        "The second instance did not preserve the provider/account binding.");
+}
+
 static async Task PreCancelledAsync()
 {
     var (runtime, provider) = RuntimeWith();
@@ -266,6 +291,7 @@ sealed class TestProvider : IAiProvider
     public int Dispatches { get; private set; }
     public int CatalogReads { get; private set; }
     public int Disposals { get; private set; }
+    public AiRequest? LastRequest { get; private set; }
 
     public IReadOnlyList<AiModel> Models { get; init; } =
         [new("model", "Model", AiCapabilities.Text | AiCapabilities.Streaming)];
@@ -289,6 +315,7 @@ sealed class TestProvider : IAiProvider
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         Dispatches++;
+        LastRequest = request;
         try
         {
             await Task.Yield();

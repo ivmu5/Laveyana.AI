@@ -1,87 +1,102 @@
-# Laveyana.AI architecture — R01 foundation
+# Laveyana.AI architecture
 
-Status: initial prototype, not a production security boundary or published API contract.
+## Scope
 
-## Intent
-
-The same provider-independent runtime is hosted in-process or by a separate local host.
-Applications reference the abstractions and client SDK rather than a concrete provider.
-Provider implementations may be built and versioned independently. No provider is a mandatory core dependency.
+Provider-neutral AI infrastructure for application clients. One shared runtime is used
+in a local-service process or in an application process. Hosting mode and provider/model
+selection are independent. Providers own their transport and credentials.
 
 ```mermaid
 flowchart TD
   A[Applications] --> B[Client SDK]
-  B --> C[Service host via local IPC]
-  B --> D[Embedded host]
-  C --> E[Shared runtime]
-  D --> F[Same runtime in-process]
-  E --> G[Registered providers]
-  F --> G
+  B --> C[Local IPC v2]
+  B --> D[Embedded runtime]
+  C --> E[Per-user host]
+  E --> F[Authenticated principal and access policy]
+  F --> G[Bounded provider admission]
+  G --> H[Shared core runtime]
+  D --> H
+  H --> I[Account-bound provider instances]
 ```
-
-## Boundaries
 
 | Module | Responsibility |
 | --- | --- |
-| Abstractions | Stable, provider-agnostic contracts and event/error vocabulary |
-| Core | Registry, request validation, model capability validation, stream orchestration |
-| Client | Select and pin the hosting mode for each operation |
-| IPC | Bounded local messages, version negotiation and distinct connection errors |
-| Service | Host the same client/runtime over local IPC |
-| Providers.ChatGPT | Official ChatGPT plan OAuth-backed transport adapter; independent implementation |
+| Abstractions | Provider-independent request, model, event and error contracts |
+| Core | Registry, account-bound instance adapters, request validation, stream orchestration |
+| Client | Service discovery, host selection, safe embedded fallback |
+| IPC | Bounded local frames, protocol negotiation, mutual credential proof |
+| Security | Provisioned client identities, scoped provider grants, admission limits |
+| Service | Persistent named-pipe listeners, authenticated IPC dispatch |
+| Host | Per-user executable composition and installation lifecycle |
+| Providers.ChatGPT | Official ChatGPT plan transport adapter; separate provider authority |
 
-The BrowserBridge project remains independent and private. A future optional adapter can use
-the same public provider contract; no source, credentials, or implementation is required
-by any public module.
+Additional providers will be independently versioned. BrowserBridge is an independent optional
+experimental integration and is not required by the public modules.
 
-## R01 decisions
+## Runtime invariants
 
-- Hosting mode and provider/model selection are two orthogonal decisions.
-- Auto mode prefers a trusted, compatible service. Embedded fallback is legal only before
-  dispatch and after an affirmative not-installed result. Timeout, unknown availability,
-  access denied, protocol mismatch, server errors and interrupted streams are not fallback signals.
-- Connections are pinned through an operation; an interrupted stream is not automatically replayed.
-- Explicitly advertise only supported capabilities. A reserved flag is not an implemented feature.
-- Stream events are ordered text deltas followed by one completion event. Failures are typed, not fabricated completions.
-- A request ID identifies an operation; it is not by itself a cross-provider idempotency guarantee.
-- R01 uses an explicit provider-scoped account. Account-aware discovery, sessions, permissions,
-  queueing and durable request state require a later version of the contracts.
-- No production credentials are included in source, test fixtures or IPC samples.
-- Windows local transport is per-user. A user ACL is not per-application authentication.
-  Do not expose production accounts across clients until application authentication, authorization,
-  data isolation and revocation are implemented and reviewed.
-- Android service/Binder integration will have a platform-specific adapter under the same client contract.
-  Background execution and install discovery must be tested on a device with the supported SDK.
+- Each registered provider identifier names an independently configured instance. A provider adapter
+  can expose multiple registrations of the same provider type, one for each account or environment.
+- Account-bound requests must match the registered account exactly before model discovery and
+  inference. Provider credentials remain in the host, never in the common request or IPC.
+- Auto prefers a trusted, compatible service; embedded fallback is allowed only after affirmative
+  absence of installation. An installed-but-stopped or unreachable host is unavailable, not absent.
+  Access denial, incompatible protocol, invalid configuration and interrupted streams do not fall back.
+- Keep host selection pinned through an operation. Never retry a dispatched operation implicitly.
+- Text deltas are ordered and are followed by one validated terminal completion. Failure and
+  cancellation never produce fabricated success.
+- A request identifier is not a durable idempotency key. Persistent requests and reattachment
+  are separate roadmap work.
+- Reserved capabilities (files, images, tools) are not implemented simply because a flag exists.
 
-## Provider eligibility and authorization
+## Local-service trust
 
-The ChatGPT adapter uses authorized OAuth plan credentials with the supported Responses endpoint,
-not a separate API key. The endpoint's host name does not determine the billing/account path.
+The Windows host runs in the current user's session, not as an elevated system service. The
+installation manifest contains operational metadata, not client or provider secrets.
+The IPC endpoint is local and per-user; it is not a remotely accessible listener.
 
-Sign in with ChatGPT developer documentation:
-- https://developers.openai.com/siwc/quickstart
-- https://developers.openai.com/siwc/token-sharing-open-source
-- https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
+Protocol v2 uses fresh nonces and role/domain-separated HMAC proofs to authenticate provisioned
+client and host credentials during the connection handshake. The authenticated principal, not a
+request field chosen by a client, determines provider grants. Catalog access and streaming are
+authorized independently. The provider/account binding is checked before invoking the runtime,
+and bounded admission prevents unbounded queue growth. Cancellation releases admission.
 
-The noncommercial source-available project license is not automatically evidence of eligibility
-for the OSS client registration flow. Confirm official availability/client access before implementing
-full user authorization or enabling live requests. The transport takes an authorized credential source;
-it is not a completed sign-in implementation.
+This is a local credential-based trust model. It does not establish OS package identity or protect
+against an attacker controlling the same OS user, nor does the handshake alone establish
+cryptographic integrity of subsequent frames. Secret files must be protected by the owning
+OS user; provider OAuth tokens require a distinct secure store. Configuration replacement and
+host restart form the initial revocation boundary. Remote transport will need its own authenticated
+and encrypted channel and threat model.
+
+Do not expose provider-managed session identifiers through the service until ownership and
+creation are represented by explicit service APIs. Client-provided message history is distinct
+from a durable server-owned conversation.
+
+## ChatGPT provider
+
+The adapter uses authorized ChatGPT plan OAuth credentials with the supported Responses endpoint,
+not a separate OpenAI API key. Live eligibility and interactive authorization remain gated; see
+[authorization prerequisites](chatgpt-authorization.md). No client is granted the provider's raw
+access or refresh token through the service.
 
 ## Roadmap
 
-1. **R01**: provider contract, registry, validation, streaming, host selection, IPC prototype, authorized
-   transport adapter, deterministic test harnesses.
-2. **R02**: compile and runtime verification on .NET 10; Windows host executable and installed-service
-   discovery; cross-process tests, reconnect and version compatibility.
-3. **R03**: application identity and ACLs, isolated account storage, session ownership,
-   scheduler and per-account rate/concurrency control.
-4. **R04**: eligible ChatGPT authorization, account-aware model catalog, tested consent, credential
-   refresh/revocation, end-to-end live request with user approval.
-5. **R05**: Android service/client adapter, background restrictions, large-file streaming and device tests.
-6. **R06**: durable tasks, reattachment to known request states, tool permissions, capability-specific content.
+1. **R01**: provider-neutral contracts, registry, validation, stream orchestration, IPC and first
+   transport adapter; automated Linux/Windows checks.
+2. **R02**: per-user Windows-oriented host executable, installation, discovery and lifecycle,
+   independent host processes and runtime verification.
+3. **R03**: local application credential identity, provider/account scope, permission enforcement,
+   bounded scheduling and isolated provider instances. Durable sessions and priority persistence
+   are deferred to R06.
+4. **R04**: eligible ChatGPT OAuth authorization, secure credential storage, refresh/revocation
+   and explicitly authorized live-account smoke test.
+5. **R05**: Android host/client adapter, Binder integration, background restrictions, large-file
+   transfer and physical device validation.
+6. **R06**: durable tasks, explicit session ownership, reattachment to known request states,
+   priority policy, capability-specific content and tool permissions.
 7. **R07**: additional providers in independent repositories and integration with LavForge.
-8. **R08**: optional independently maintained adapters and remote transport with explicit trust, authentication,
+8. **R08**: optional independent adapters and remote transport with explicit trust, authentication,
    authorization, and applicable provider eligibility checks.
 
-Long-running and live tests are opt-in. The default CI runs only deterministic build and contract checks.
+Long-running and live tests are opt-in. Default CI runs deterministic build and contract checks
+on Linux and Windows.

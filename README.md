@@ -2,11 +2,13 @@
 
 Provider-neutral AI infrastructure for Laveyana applications and independent clients.
 
-This R01 development snapshot introduces one shared runtime, with embedded and local-service hosting through a common client contract. Provider integrations remain optional.
+One shared runtime supports in-process embedding or a separate, per-user service host.
+Providers remain optional, independently configured components. Account-bound registration
+identifiers allow multiple instances of the same provider type.
 
 ## Build and contract checks
 
-Requires the .NET 10 SDK. The initial solution has no third-party package dependencies.
+Requires the .NET 10 SDK. The integration solution has no third-party package dependencies.
 
 ```sh
 bash scripts/check.sh
@@ -15,23 +17,46 @@ bash scripts/check.sh
 On Windows:
 
 ```powershell
-.\scripts\check.ps1
+./scripts/check.ps1
 ```
 
-These commands build the integration solution and run each dependency-free console test harness. They must be executed in a .NET 10 environment before treating the snapshot as verified. No actual user credentials are needed in the deterministic checks.
+Both commands build the solution and execute the deterministic console test harnesses.
+The default CI verifies Windows and Linux; it does not contact external AI accounts.
+
+## Local host and client
+
+The standalone host supports installation metadata, provisioning local application credentials,
+start/serve/status/stop, revocation and uninstall. Applications can use the installation-aware
+discovery API with their provisioned credential, then use the same common client API as the
+embedded runtime. An absent installation permits embedded fallback; a denied or unavailable
+installed service does not.
+
+Run the host executable with `--help` for current commands. The default CLI registers no live
+provider; independent provider composition is exposed through `AiHostRuntime`.
+The explicit test fixture is for development checks only.
+
+Protocol v2 requires mutual credential proof before dispatch. Provider and account grants,
+bounded per-client admission and per-provider concurrency/queue limits are enforced on the
+service side. This per-user local trust model is not isolation from hostile processes under
+the same OS identity.
 
 ## Status and scope
 
-- Core: explicit provider/model selection, a validated text request, capability checks, cancellation and ordered stream events.
-- Client: service-only, embedded-only and automatic selection. Only a confirmed absence of the installed service permits fallback in Auto mode.
-- Local IPC: versioned, bounded, per-user named-pipe transport prototype. Application-granular authentication, account permissions and installed host discovery are later milestones.
-- ChatGPT: documented Responses transport using authorized ChatGPT plan OAuth credentials. This is a transport adapter, not a completed OAuth login or evidence of live service access.
-- Android: common abstractions only; production Android host, Binder integration, device validation and platform lifecycle are future work.
-- All additional AI providers are optional and independently versioned. The integration workspace temporarily includes the ChatGPT provider to validate the initial contracts before extracting independent repositories.
-- BrowserBridge is an independent optional experimental integration. Its implementation is not part of this solution.
+- Core: validated text streams, capabilities, cancellation, account-bound provider aliases.
+- Host: Windows-oriented per-user lifecycle and installation-aware IPC; Linux is covered by
+  deterministic cross-process checks.
+- ChatGPT: documented Responses transport using authorized ChatGPT plan OAuth credentials,
+  not a completed OAuth login or evidence of live service access.
+- Android: common abstractions; platform service/Binder integration and device checks are future work.
+- Durable state, service-owned sessions, priority scheduling, attachments and tools are future
+  contract stages.
+- BrowserBridge is an independent optional experimental integration. Its implementation is not
+  part of this solution.
 
-See [the architecture and roadmap](docs/architecture.md) for design boundaries, constraints and next phases.
+See [architecture and roadmap](docs/architecture.md), the [development checkpoint](docs/development-context.md),
+and [ChatGPT authorization prerequisites](docs/chatgpt-authorization.md).
 
 ## License
 
-Laveyana.AI Noncommercial Source License 1.0, adapted from the LavPulse license with project-specific references. See [LICENSE](LICENSE).
+Laveyana.AI Noncommercial Source License 1.0, adapted from the LavPulse license with
+project-specific references. See [LICENSE](LICENSE).

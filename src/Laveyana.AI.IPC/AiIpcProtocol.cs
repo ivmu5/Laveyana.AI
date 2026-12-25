@@ -29,7 +29,9 @@ public enum AiIpcFrameKind
     Models = 4,
     Stream = 5,
     Event = 6,
-    Error = 7
+    Error = 7,
+    AuthChallenge = 8,
+    AuthProof = 9
 }
 
 public sealed record AiIpcError(AiIpcErrorCode Code, AiErrorCode? ProviderCode = null);
@@ -41,12 +43,16 @@ public sealed record AiIpcFrame(
     AiRequest? Request = null,
     IReadOnlyList<AiModel>? Models = null,
     AiStreamEvent? Event = null,
-    AiIpcError? Error = null);
+    AiIpcError? Error = null,
+    string? ClientId = null,
+    byte[]? ClientNonce = null,
+    byte[]? ServerNonce = null,
+    byte[]? Proof = null);
 
 /// <summary>One bounded frame per request, result or stream event.</summary>
 public static class AiIpcProtocol
 {
-    public const int MajorVersion = 1;
+    public const int MajorVersion = 2;
     public const int MaximumFrameBytes = 1024 * 1024;
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
