@@ -175,7 +175,9 @@ public sealed class HostForegroundService : Service
             .SetOngoing(true)
             .SetOnlyAlertOnce(true)
             .SetContentIntent(open);
-        using var action = new Notification.Action.Builder(global::Android.Resource.Drawable.IcMenuCloseClearCancel, "Stop", stop).Build();
+        using var icon = global::Android.Graphics.Drawables.Icon.CreateWithResource(this,
+            global::Android.Resource.Drawable.IcMenuCloseClearCancel);
+        using var action = new Notification.Action.Builder(icon, "Stop", stop).Build();
         builder.AddAction(action);
         return builder.Build();
     }

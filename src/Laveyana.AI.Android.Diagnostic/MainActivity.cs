@@ -151,7 +151,7 @@ public sealed class MainActivity : Activity
                 Assert(await stream.MoveNextAsync() && stream.Current.Text == "waiting", "waiting stream did not start");
                 cancellation.Cancel();
                 try { await stream.MoveNextAsync(); throw new InvalidOperationException("Cancellation was ignored."); }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                catch (System.OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             }
             await CheckStreamAsync(client, timeout.Token);
             Report(runId, "PASS cancellation and subsequent request");

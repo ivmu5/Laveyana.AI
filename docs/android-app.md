@@ -73,3 +73,9 @@ The API signatures used for foreground-service types, notification operations, a
 - https://developer.android.com/training/package-visibility/automatic
 
 Actual APK compilation, manifest merge/signing inspection, multi-APK device lifecycle behavior, performance/ANR checks and the above device tests must be reported separately from successful SDK-only tests. A successful Android build alone is not device verification.
+
+The initial host/diagnostic APKs intentionally disable trimming and AOT
+compilation and enable reflection-based JSON serialization. This preserves
+the existing wire and task-store serializers in Release as well as Debug.
+Source-generated JSON contexts and measured startup/package optimization are
+follow-up work; verify device behavior before changing these settings.

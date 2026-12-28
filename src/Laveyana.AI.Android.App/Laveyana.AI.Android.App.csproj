@@ -9,6 +9,11 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
+    <!-- These initial APKs use reflection-based wire and private-record JSON serializers.
+         Preserve metadata until every transport/store has a source-generated context. -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Laveyana.AI.Android.Host/Laveyana.AI.Android.Host.csproj" />

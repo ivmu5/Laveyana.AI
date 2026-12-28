@@ -116,3 +116,10 @@ Android opt-in CI builds standalone host and diagnostic APKs. The fast solution
 adds content tests, Android durable and file transport tests, and an actual desktop
 host attachment roundtrip/restart isolation check. GitHub CI outcomes are authoritative.
 Device testing and live-account testing remain separate.
+
+[Initial continuation quick checks](https://github.com/ivmu5/Laveyana.AI/actions/runs/52400980637)
+passed all 74 deterministic groups on Linux and Windows with zero build warnings/errors.
+Initial Android compilation built both Binder libraries and the host APK; the diagnostic
+APK exposed an ambiguous Android/System cancellation exception. The corrected diagnostic
+uses the System type, the host uses the modern notification icon overload, and initial
+APKs explicitly preserve reflection-based JSON metadata.
