@@ -9,6 +9,11 @@ See `AGENTS.md` for the module map; do not reread unrelated providers.
 
 ## R04–R06 implementation batch
 
+The reviewed code revision `581b60f27e4771c7f6beeb24530a6370cbf5b45f` passed
+[64 groups on Windows/Linux](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397713160)
+and [both Android adapter builds](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397713161),
+with zero build warnings or errors. No device or live account test was performed.
+
 - R04: prepared issued-client PKCE/callback/code-exchange construction and negative tests.
   Eligibility for the official registration path is still unconfirmed; no interactive consent,
   ID-token validation, secure OAuth refresh/revocation store or live account test is claimed.

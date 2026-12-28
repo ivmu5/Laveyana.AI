@@ -96,8 +96,15 @@ workflow does not install or run APKs on a device. No live ChatGPT account test 
 performed by any CI workflow.
 
 [Initial R04–R06 quick checks](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397380526)
-successfully built all 16 quick projects and passed 65 deterministic groups on Windows
+successfully built all 16 quick projects and passed 64 deterministic groups on Windows
 and Linux, with zero build warnings/errors. Initial Android compilation installed the
 workload and SDK successfully; compilation caught an ambiguous Android/System
 `OperationCanceledException`. The client now explicitly references the .NET cancellation
 exception. The corrected branch head must pass both workflows before merge.
+
+Corrected revision `581b60f27e4771c7f6beeb24530a6370cbf5b45f`:
+[quick checks](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397713160)
+passed the same 64 groups on both platforms. The separate
+[Android workload build](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397713161)
+successfully built both `net10.0-android` adapter libraries with zero build warnings
+and errors. Device and installable APK verification remain outstanding.
