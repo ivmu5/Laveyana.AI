@@ -30,7 +30,7 @@ public sealed class AndroidAiServiceDiscovery : IAiServiceDiscovery
             return new(response.Error == AiErrorCode.AuthorizationDenied ? AiServiceStatus.AccessDenied : AiServiceStatus.Incompatible);
         }
         catch (AiServiceConnectionException exception) { return new(exception.Status); }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (System.OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return new(AiServiceStatus.Unavailable); }
     }
 }

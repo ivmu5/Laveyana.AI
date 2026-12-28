@@ -94,3 +94,10 @@ The Android-specific client and host projects are built separately by the Androi
 adapter compilation workflow, on explicit review branches or manual dispatch. The
 workflow does not install or run APKs on a device. No live ChatGPT account test is
 performed by any CI workflow.
+
+[Initial R04–R06 quick checks](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397380526)
+successfully built all 16 quick projects and passed 65 deterministic groups on Windows
+and Linux, with zero build warnings/errors. Initial Android compilation installed the
+workload and SDK successfully; compilation caught an ambiguous Android/System
+`OperationCanceledException`. The client now explicitly references the .NET cancellation
+exception. The corrected branch head must pass both workflows before merge.
