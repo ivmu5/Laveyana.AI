@@ -47,14 +47,14 @@ the same OS identity.
   deterministic cross-process checks.
 - ChatGPT: documented Responses transport using authorized ChatGPT plan OAuth credentials,
   with issued-client PKCE/callback preparation, not a completed OAuth login or evidence of live service access.
-- Android: Binder host/client integration libraries and bounded transport; requires an Android
-  app to declare and compose the service, signature permission and package trust configuration.
-  Device and background lifecycle verification remain separate; see [Android integration](docs/android.md).
+- Android: Binder host/client, standalone user-controlled host APK and diagnostic APK.
+  Device checks are opt-in; see [Android app integration](docs/android-app.md).
 - Durable tasks: registered client-owned sessions, persistent operations, priority scheduling,
-  cancellation and cursor-based event reattachment through the desktop host. Obtain
-  `IAiTaskClient` from the discovered service client; never fall back to embedded mode for durable
-  operations. See [durable tasks](docs/durable-tasks.md). Android durable transport, attachments
-  and tools are not yet implemented.
+  cancellation and cursor-based event reattachment through desktop and Android services.
+  See [durable tasks](docs/durable-tasks.md).
+- Files: bounded SHA-256-verified temporary transfer through desktop and Binder; explicit
+  client grants. Rich content/tools have an in-process provider-neutral runtime; remote
+  rich inference and durable rich task payloads remain outstanding. See [content](docs/content.md).
 - BrowserBridge is an independent optional experimental integration. Its implementation is not
   part of this solution.
 

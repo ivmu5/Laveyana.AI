@@ -4,6 +4,7 @@
     <Project Path="src/Laveyana.AI.Android.Transport/Laveyana.AI.Android.Transport.csproj" />
     <Project Path="src/Laveyana.AI.Tasks/Laveyana.AI.Tasks.csproj" />
     <Project Path="src/Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
+    <Project Path="src/Laveyana.AI.Content/Laveyana.AI.Content.csproj" />
     <Project Path="src/Laveyana.AI.Core/Laveyana.AI.Core.csproj" />
     <Project Path="src/Laveyana.AI.Host/Laveyana.AI.Host.csproj" />
     <Project Path="src/Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />
@@ -14,6 +15,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/Laveyana.AI.Android.Transport.Tests/Laveyana.AI.Android.Transport.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Tasks.Tests/Laveyana.AI.Tasks.Tests.csproj" />
+    <Project Path="tests/Laveyana.AI.Content.Tests/Laveyana.AI.Content.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Core.Tests/Laveyana.AI.Core.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Host.Tests/Laveyana.AI.Host.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Platform.Tests/Laveyana.AI.Platform.Tests.csproj" />

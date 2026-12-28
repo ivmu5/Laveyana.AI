@@ -3,6 +3,9 @@ using System.Security.Cryptography;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.Android.Transport;
 using Laveyana.AI.Security;
+using Laveyana.AI.IPC;
+using Laveyana.AI.Tasks;
+using Laveyana.AI.Content;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
@@ -10,7 +13,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Catalog and ordered stream", CatalogAndStreamAsync),
     ("Principal isolation, provider/account/session authorization", AuthorizationAsync),
     ("Bounded admission and disconnect cancellation", AdmissionAndDisconnectAsync),
-    ("Explicit cancellation and oversize output", CancellationAndSizeAsync)
+    ("Explicit cancellation and oversize output", CancellationAndSizeAsync),
+    ("Durable Binder commands and bounded replay", DurableBinderAsync),
+    ("Stopped generation rejects stale operations and drains", StopGenerationAsync),
+    ("Bounded Binder file transfer and authenticated ownership", AttachmentBinderAsync)
 };
 foreach (var (name, run) in tests)
 {
@@ -103,6 +109,137 @@ static async Task CancellationAndSizeAsync()
     Check((await NextAsync(oversized, principal, large)).Error == AiErrorCode.InvalidRequest);
 }
 
+static async Task DurableBinderAsync()
+{
+    var (access, principal, other) = Configuration();
+    var root = Path.Combine(Path.GetTempPath(), "laveyana-android-task-" + Guid.NewGuid().ToString("N"));
+    var text = new string('漢', AndroidAiProtocol.MaximumDurableEventCharacters - 1) + "😀" +
+        new string('漢', AndroidAiProtocol.MaximumDurableEventCharacters * 2);
+    var runtime = new Runtime(durableText: text);
+    try
+    {
+        await using var tasks = new AiDurableTaskService(runtime, access, root, new AiTaskOptions
+        {
+            MaximumEventCharacters = AndroidAiProtocol.MaximumDurableEventCharacters
+        });
+        await using var dispatcher = new AndroidAiDispatcher(runtime, access, durableTasks: tasks);
+        AndroidAiReply Dispatch(AndroidAiPrincipal caller, AiTaskIpcCommand command, CancellationToken token = default)
+        {
+            // Exercise actual JSON boundaries in both directions, not only direct DTO calls.
+            var call = new AndroidAiCall(AndroidAiCommand.Task, TaskCommand: command);
+            var result = dispatcher.Dispatch(caller, AndroidAiProtocol.Decode<AndroidAiCall>(AndroidAiProtocol.Encode(call)), token);
+            return AndroidAiProtocol.Decode<AndroidAiReply>(AndroidAiProtocol.Encode(result));
+        }
+        var create = new AiTaskIpcCommand(AiTaskIpcOperation.CreateSession, ProviderId: "fixture",
+            ModelId: "model", AccountId: "account");
+        var first = Dispatch(principal, create);
+        Check(first.Kind == AndroidAiReplyKind.Task && AiTaskWireProtocol.IsValidResult(create, first.TaskResult));
+        var session = first.TaskResult!.Session!;
+        var malformed = Dispatch(principal, create with { Id = Guid.NewGuid() });
+        Check(malformed.Error == AiErrorCode.InvalidRequest);
+        var submit = new AiTaskIpcCommand(AiTaskIpcOperation.Submit, Id: session.Id, Messages: [new(AiRole.User, "text")],
+            Priority: AiTaskPriority.Normal, RequiredCapabilities: AiCapabilities.None);
+        using var disconnected = new CancellationTokenSource();
+        disconnected.Cancel();
+        // Death of the caller must not cancel a durable submission.
+        var submitted = Dispatch(principal, submit, disconnected.Token);
+        Check(AiTaskWireProtocol.IsValidResult(submit, submitted.TaskResult));
+        var taskId = submitted.TaskResult!.Task!.Id;
+        var get = new AiTaskIpcCommand(AiTaskIpcOperation.GetTask, Id: taskId);
+        Check(Dispatch(other, get).Error == AiErrorCode.AuthorizationDenied);
+        await EventuallyAsync(() => Dispatch(principal, get).TaskResult?.Task?.Status == AiTaskStatus.Completed);
+        var reconnected = principal with { Uid = 9999 }; // Authenticated registration is stable across UID changes.
+        var cursor = 0;
+        var complete = false;
+        var returned = new System.Text.StringBuilder();
+        var pages = 0;
+        do
+        {
+            var command = new AiTaskIpcCommand(AiTaskIpcOperation.ReadEvents, Id: taskId, AfterSequence: cursor, Limit: 256);
+            var replay = Dispatch(reconnected, command);
+            Check(replay.Kind == AndroidAiReplyKind.Task && AiTaskWireProtocol.IsValidResult(command, replay.TaskResult));
+            var page = replay.TaskResult!.Events!;
+            foreach (var item in page.Events)
+            {
+                if (item.Value.Kind == AiStreamEventKind.Completed) complete = true;
+                else returned.Append(item.Value.Text);
+            }
+            Check(page.NextCursor > cursor);
+            cursor = page.NextCursor;
+            pages++;
+        } while (!complete);
+        Check(returned.ToString() == text && pages > 1 && runtime.Calls == 1);
+        Check(!AiTaskWireProtocol.IsValidResult(get, new(Task: submitted.TaskResult!.Task! with { Id = Guid.NewGuid() })));
+        Check(dispatcher.Dispatch(principal, new(AndroidAiCommand.Ping, TaskCommand: create)).Error == AiErrorCode.InvalidRequest);
+        dispatcher.StopAccepting();
+        Check(dispatcher.Dispatch(principal, new(AndroidAiCommand.Task, TaskCommand: get)).Error == AiErrorCode.ProviderUnavailable);
+    }
+    finally
+    {
+        if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+}
+
+static async Task StopGenerationAsync()
+{
+    var (access, principal, _) = Configuration();
+    var runtime = new Runtime(block: true);
+    var dispatcher = new AndroidAiDispatcher(runtime, access);
+    _ = Start(dispatcher, principal, new(AndroidAiCommand.Stream, Request: Request()));
+    await runtime.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    dispatcher.StopAccepting();
+    Check(dispatcher.Dispatch(principal, new(AndroidAiCommand.Ping)).Error == AiErrorCode.ProviderUnavailable);
+    await dispatcher.DisposeAsync();
+    Check(runtime.Cancelled.Task.IsCompletedSuccessfully);
+}
+
+static async Task AttachmentBinderAsync()
+{
+    var (access, principal, other) = Configuration();
+    var root = Path.Combine(Path.GetTempPath(), "laveyana-android-file-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        using var store = new AiAttachmentStore(root, access, ["first"]);
+        await using var dispatcher = new AndroidAiDispatcher(new Runtime(), access, attachments: store);
+        using var downloaded = new MemoryStream();
+        var bytes = RandomNumberGenerator.GetBytes(78_001);
+        var metadata = new AiAttachmentUploadRequest("file.bin", "application/octet-stream", bytes.Length,
+            Convert.ToHexString(SHA256.HashData(bytes)));
+        AiAttachmentResult Call(AiAttachmentCommand command)
+        {
+            var call = AndroidAiProtocol.Decode<AndroidAiCall>(AndroidAiProtocol.Encode(
+                new AndroidAiCall(AndroidAiCommand.Attachment, AttachmentCommand: command)));
+            var reply = AndroidAiProtocol.Decode<AndroidAiReply>(AndroidAiProtocol.Encode(dispatcher.Dispatch(principal, call)));
+            Check(reply.Kind == AndroidAiReplyKind.Attachment && AiAttachmentWireProtocol.IsValidResult(command, reply.AttachmentResult));
+            return reply.AttachmentResult!;
+        }
+        var upload = Call(new(AiAttachmentOperation.Begin, Request: metadata)).Upload!;
+        while (upload.NextOffset < bytes.Length)
+        {
+            var offset = (int)upload.NextOffset;
+            upload = Call(new(AiAttachmentOperation.WriteChunk, Id: upload.Id, Offset: offset,
+                Bytes: bytes.AsSpan(offset, Math.Min(AiAttachmentWireProtocol.MaximumChunkBytes, bytes.Length - offset)).ToArray())).Upload!;
+        }
+        var committed = Call(new(AiAttachmentOperation.Complete, Id: upload.Id)).Attachment!;
+        var denied = dispatcher.Dispatch(other, new(AndroidAiCommand.Attachment,
+            AttachmentCommand: new(AiAttachmentOperation.GetAttachment, Id: committed.Id)));
+        Check(denied.Error == AiErrorCode.AuthorizationDenied);
+        long cursor = 0;
+        while (true)
+        {
+            var chunk = Call(new(AiAttachmentOperation.ReadChunk, Id: committed.Id, Offset: cursor,
+                MaximumBytes: AiAttachmentWireProtocol.MaximumChunkBytes)).Chunk!;
+            downloaded.Write(chunk.Bytes);
+            cursor += chunk.Bytes.Length;
+            if (chunk.IsLast) break;
+        }
+        Check(bytes.SequenceEqual(downloaded.ToArray()));
+        Call(new(AiAttachmentOperation.Delete, Id: committed.Id));
+        Check(Call(new(AiAttachmentOperation.ListAttachments)).Attachments!.Count == 0);
+    }
+    finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+}
+
 static (AiServiceAccessControl, AndroidAiPrincipal, AndroidAiPrincipal) Configuration()
 {
     var first = Registration("first");
@@ -136,7 +273,7 @@ static void ExpectInvalid(Action action)
 }
 static void Check(bool condition) { if (!condition) throw new Exception("Assertion failed."); }
 
-sealed class Runtime(bool block = false, bool oversized = false) : IAiClient
+sealed class Runtime(bool block = false, bool oversized = false, string? durableText = null) : IAiClient
 {
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -152,7 +289,7 @@ sealed class Runtime(bool block = false, bool oversized = false) : IAiClient
             try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
             finally { Cancelled.TrySetResult(); }
         }
-        yield return new(AiStreamEventKind.TextDelta, oversized ? new string('a', 65536) : "one");
+        yield return new(AiStreamEventKind.TextDelta, durableText ?? (oversized ? new string('a', 65536) : "one"));
         yield return new(AiStreamEventKind.Completed);
     }
 }

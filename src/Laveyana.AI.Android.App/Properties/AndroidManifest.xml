@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <permission android:name="com.laveyana.ai.permission.BIND_AI" android:protectionLevel="signature" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <queries>
+    <package android:name="com.laveyana.ai.diagnostic" />
+    <package android:name="com.laveyana.ai.diagnostic.denied" />
+  </queries>
+  <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Laveyana AI Host">
+    <service android:name="com.laveyana.ai.HostTransportService" android:exported="true"
+             android:permission="com.laveyana.ai.permission.BIND_AI" />
+    <service android:name="com.laveyana.ai.HostForegroundService" android:exported="false"
+             android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled local AI request broker for approved installed applications, with persistent notification and user stop control" />
+    </service>
+  </application>
+</manifest>

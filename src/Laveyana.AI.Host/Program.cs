@@ -1,5 +1,6 @@
 using Laveyana.AI.Client;
 using Laveyana.AI.Host;
+using Laveyana.AI.Security;
 
 return await RunAsync(args);
 
@@ -13,8 +14,8 @@ static async Task<int> RunAsync(string[] args)
               install [--pipe-name NAME]
               provision --client-id ID [--provider-id ID]
               revoke --client-id ID
-              start [--test-fixture]
-              serve [--test-fixture]
+              start [--test-fixture] [--attachment-clients ID1,ID2]
+              serve [--test-fixture] [--attachment-clients ID1,ID2]
               status
               stop
               uninstall
@@ -41,6 +42,11 @@ static async Task<int> RunAsync(string[] args)
         var store = new AiInstallationManifestStore(directory);
         var lifecycle = new HostLifecycle(store, HostLaunchTarget.Current());
         var fixture = options.ContainsKey("--test-fixture");
+        var attachmentClients = options.GetValueOrDefault("--attachment-clients")?.Split(',');
+        if (attachmentClients is not null && (attachmentClients.Length > 128 ||
+            attachmentClients.Any(id => !AiClientCredential.IsValidClientId(id)) ||
+            attachmentClients.Distinct(StringComparer.Ordinal).Count() != attachmentClients.Length))
+            throw new ArgumentException("Invalid attachment client identifiers.");
         switch (command)
         {
             case "install":
@@ -56,11 +62,11 @@ static async Task<int> RunAsync(string[] args)
                 Console.WriteLine("client-revoked");
                 return 0;
             case "start":
-                await lifecycle.StartAsync(fixture, cancellation.Token);
+                await lifecycle.StartAsync(fixture, cancellation.Token, attachmentClients);
                 Console.WriteLine("running");
                 return 0;
             case "serve":
-                await lifecycle.ServeAsync(fixture, cancellation.Token);
+                await lifecycle.ServeAsync(fixture, cancellation.Token, attachmentClients);
                 return 0;
             case "status":
                 var status = await lifecycle.StatusAsync(cancellation.Token);
@@ -106,7 +112,7 @@ static Dictionary<string, string?> ParseOptions(ReadOnlySpan<string> arguments, 
             "--pipe-name" => command == "install",
             "--client-id" => command is "provision" or "revoke",
             "--provider-id" => command == "provision",
-            "--test-fixture" => command is "start" or "serve",
+            "--test-fixture" or "--attachment-clients" => command is "start" or "serve",
             _ => false
         };
         if (!allowed)

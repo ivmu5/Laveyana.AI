@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="com.laveyana.ai.permission.BIND_AI" />
+  <queries>
+    <package android:name="com.laveyana.ai" />
+  </queries>
+  <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Laveyana AI Diagnostic" />
+</manifest>

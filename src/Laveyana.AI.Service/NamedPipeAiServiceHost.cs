@@ -4,6 +4,7 @@ using Laveyana.AI.Security;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.IPC;
 using Laveyana.AI.Tasks;
+using Laveyana.AI.Content;
 
 namespace Laveyana.AI.Service;
 
@@ -24,10 +25,11 @@ public sealed class NamedPipeAiServiceHost
     private readonly NamedPipeAiServiceOptions _options;
     private readonly AiServiceAccessControl? _accessControl;
     private readonly AiDurableTaskService? _tasks;
+    private readonly AiAttachmentStore? _attachments;
     private int _running;
 
     public NamedPipeAiServiceHost(IAiClient runtime, NamedPipeAiServiceOptions options,
-        AiServiceAccessControl? accessControl = null, AiDurableTaskService? tasks = null)
+        AiServiceAccessControl? accessControl = null, AiDurableTaskService? tasks = null, AiAttachmentStore? attachments = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(options);
@@ -43,6 +45,7 @@ public sealed class NamedPipeAiServiceHost
         _options = options;
         _accessControl = accessControl;
         _tasks = tasks;
+        _attachments = attachments;
     }
 
     public async Task RunAsync(CancellationToken stoppingToken = default)
@@ -240,7 +243,8 @@ public sealed class NamedPipeAiServiceHost
             hello.ServerNonce is not null || hello.Proof is not null ||
             hello.ProviderId is not null || hello.Request is not null ||
             hello.Models is not null || hello.Event is not null || hello.Error is not null ||
-            hello.TaskCommand is not null || hello.TaskResult is not null)
+            hello.TaskCommand is not null || hello.TaskResult is not null ||
+            hello.AttachmentCommand is not null || hello.AttachmentResult is not null)
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
         }
@@ -260,6 +264,7 @@ public sealed class NamedPipeAiServiceHost
             proof.ProviderId is not null || proof.Request is not null ||
             proof.Models is not null || proof.Event is not null || proof.Error is not null ||
             proof.TaskCommand is not null || proof.TaskResult is not null ||
+            proof.AttachmentCommand is not null || proof.AttachmentResult is not null ||
             !client.Credential.VerifyClientProof(hello.ClientNonce, serverNonce, proof.Proof))
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
@@ -298,7 +303,9 @@ public sealed class NamedPipeAiServiceHost
         if (request.Version != 0 || request.ClientId is not null ||
             request.ClientNonce is not null || request.ServerNonce is not null || request.Proof is not null ||
             request.Models is not null || request.Event is not null || request.Error is not null || request.TaskResult is not null ||
-            (request.Kind != AiIpcFrameKind.TaskCommand && request.TaskCommand is not null))
+            (request.Kind != AiIpcFrameKind.TaskCommand && request.TaskCommand is not null) ||
+            request.AttachmentResult is not null ||
+            (request.Kind != AiIpcFrameKind.AttachmentCommand && request.AttachmentCommand is not null))
         {
             throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid IPC operation envelope.");
         }
@@ -344,6 +351,17 @@ public sealed class NamedPipeAiServiceHost
                 var result = DurableTaskDispatcher.Execute(_tasks, client, command);
                 await AiIpcProtocol.WriteAsync(stream,
                     new AiIpcFrame(AiIpcFrameKind.TaskResult, TaskResult: result), cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            case AiIpcFrameKind.AttachmentCommand when request.ProviderId is null && request.Request is null &&
+                request.AttachmentCommand is { } fileCommand:
+            {
+                if (_attachments is null)
+                    throw new AiException(AiErrorCode.CapabilityNotSupported, "Attachment transfer is not enabled.");
+                var result = AiAttachmentDispatcher.Execute(_attachments, client, fileCommand, cancellationToken);
+                await AiIpcProtocol.WriteAsync(stream,
+                    new AiIpcFrame(AiIpcFrameKind.AttachmentResult, AttachmentResult: result), cancellationToken).ConfigureAwait(false);
                 return;
             }
 

@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Laveyana.AI.Content/Laveyana.AI.Content.csproj" />
     <ProjectReference Include="../Laveyana.AI.Tasks/Laveyana.AI.Tasks.csproj" />
     <ProjectReference Include="../Laveyana.AI.Abstractions/Laveyana.AI.Abstractions.csproj" />
     <ProjectReference Include="../Laveyana.AI.IPC/Laveyana.AI.IPC.csproj" />

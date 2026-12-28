@@ -7,7 +7,7 @@ using Laveyana.AI.Abstractions;
 namespace Laveyana.AI.IPC;
 
 /// <summary>Protocol client; every operation uses its own negotiated local connection.</summary>
-public sealed partial class NamedPipeAiClient : IAiClient
+public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClient
 {
     private readonly string _pipeName;
     private readonly int _connectTimeoutMilliseconds;
@@ -44,7 +44,7 @@ public sealed partial class NamedPipeAiClient : IAiClient
 
         var frame = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
         ThrowRemoteError(frame);
-        if (frame.Kind != AiIpcFrameKind.Models || frame.Models is null || frame.TaskCommand is not null || frame.TaskResult is not null ||
+        if (frame.Kind != AiIpcFrameKind.Models || frame.Models is null || frame.TaskCommand is not null || frame.TaskResult is not null || frame.AttachmentCommand is not null || frame.AttachmentResult is not null ||
             frame.Models.Any(model => model is null || string.IsNullOrWhiteSpace(model.Id) ||
                 string.IsNullOrWhiteSpace(model.DisplayName)) ||
             frame.Models.Select(model => model.Id).Distinct(StringComparer.Ordinal).Count() != frame.Models.Count)
@@ -74,7 +74,7 @@ public sealed partial class NamedPipeAiClient : IAiClient
         {
             var frame = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
             ThrowRemoteError(frame);
-            if (frame.Kind != AiIpcFrameKind.Event || frame.Event is null || frame.TaskCommand is not null || frame.TaskResult is not null)
+            if (frame.Kind != AiIpcFrameKind.Event || frame.Event is null || frame.TaskCommand is not null || frame.TaskResult is not null || frame.AttachmentCommand is not null || frame.AttachmentResult is not null)
             {
                 throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Expected stream event.");
             }
@@ -176,6 +176,7 @@ public sealed partial class NamedPipeAiClient : IAiClient
             challenge.ProviderId is not null || challenge.Request is not null ||
             challenge.Models is not null || challenge.Event is not null || challenge.Error is not null ||
             challenge.TaskCommand is not null || challenge.TaskResult is not null ||
+            challenge.AttachmentCommand is not null || challenge.AttachmentResult is not null ||
             !_credential.VerifyServerProof(clientNonce, challenge.ServerNonce, challenge.Proof))
         {
             // Never disclose a client proof to a peer that did not prove its credential.
@@ -195,7 +196,8 @@ public sealed partial class NamedPipeAiClient : IAiClient
             accepted.ServerNonce is not null || accepted.Proof is not null ||
             accepted.ProviderId is not null || accepted.Request is not null ||
             accepted.Models is not null || accepted.Event is not null || accepted.Error is not null ||
-            accepted.TaskCommand is not null || accepted.TaskResult is not null)
+            accepted.TaskCommand is not null || accepted.TaskResult is not null ||
+            accepted.AttachmentCommand is not null || accepted.AttachmentResult is not null)
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Service authentication failed.");
         }

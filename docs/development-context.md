@@ -34,12 +34,27 @@ The exact reviewed GitHub head and associated quick CI run are authoritative for
 compilation and deterministic results. Android compilation and device/lifecycle validation
 must be tracked separately. No release or live provider account has been enabled.
 
+## R05/R06 continuation
+
+- R05: standalone Android host and diagnostic APK projects, explicit user-started
+  foreground controller with visible notification/stop, app-private provisioning and
+  signed-package grants. Device script and diagnostics cover discovery/identity,
+  cancellation, process death, durable reattachment and file transfer. Device
+  verification remains separate. See `docs/android-app.md`.
+- R06: shared durable wire validation, Android private no-backup task store and
+  stale Binder generation invalidation, bounded Unicode deltas and adaptive replay.
+- R06 content: owner-bound, SHA-256-verified bounded chunk transfers on desktop and
+  Binder; separately granted file access. Added rich in-process provider runtime
+  with scoped input/output file handles and deny-by-default tool declarations.
+  Remote rich inference and linking files/tools to durable operations are outstanding.
+  Temporary files expire on service generation change; see `docs/content.md`.
+- R04 remains gated; ChatGPT transport is text-only.
+
 ## Next compatible work
 
-1. Close the pending R05/R06 platform and content work: Android installable host composition,
-   selected foreground lifecycle, device instrumentation and durable task transport; bounded
-   attachment transfer and explicit capability/tool policy. Inspect only Android, Tasks,
-   Abstractions and their tests.
+1. Verify signed host/diagnostic APKs on Android devices, including process death
+   and foreground lifecycle; finish remote rich streaming and durable attachment
+   lifetime/tool results. Inspect only Android, Content, Tasks and affected contracts.
 2. R07: independent provider repositories and LavForge integration. Separate provider packages
    only after a stable verified abstractions version is available. Preserve the current license.
 3. R08: remote transport and optional independent adapters. Remote security needs an explicit

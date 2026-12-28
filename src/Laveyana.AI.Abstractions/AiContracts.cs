@@ -1,8 +1,8 @@
 namespace Laveyana.AI.Abstractions;
 
 /// <summary>Stable bit flags for capabilities advertised by a model.</summary>
-/// <remarks>Only text and streaming are representable by the initial request and event contracts.
-/// Other flags are reserved for later contract revisions.</remarks>
+/// <remarks>The legacy AiRequest contract supports text and streaming. Rich capabilities
+/// require the separate IAiRichClient/IAiRichProvider feature and an explicit provider implementation.</remarks>
 [Flags]
 public enum AiCapabilities
 {

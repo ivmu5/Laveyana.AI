@@ -31,7 +31,9 @@ flowchart TD
 | Providers.ChatGPT | Official ChatGPT plan transport adapter and issued-client PKCE preparation |
 | Android.Transport | Platform-neutral bounded Binder command dispatcher |
 | Android.Client / Android.Host | Android explicit binding and package identity integration |
-| Tasks | Desktop durable session/task backend, owner-scoped records and priority worker |
+| Tasks | Desktop and Android durable session/task backend, owner-scoped records and priority worker |
+| Content | Bounded owner-scoped attachment spool, typed rich runtime and tool declaration policy |
+| Android.App / Android.Diagnostic | Standalone host and opt-in device diagnostics |
 
 Additional providers will be independently versioned. BrowserBridge is an independent optional
 experimental integration and is not required by the public modules.
