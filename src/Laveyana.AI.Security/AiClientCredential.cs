@@ -42,6 +42,18 @@ public sealed class AiClientCredential
 
     public string ClientId { get; }
 
+    /// <summary>A stable, domain-separated ownership binding for durable local records.</summary>
+    /// <remarks>Never use this value for authentication. Rotating the client secret changes
+    /// the binding and deliberately prevents automatic adoption of the previous owner's records.</remarks>
+    public string GetOwnershipBinding()
+    {
+        ReadOnlySpan<byte> domain = "Laveyana.AI.Tasks/owner/v1\0"u8;
+        Span<byte> transcript = stackalloc byte[domain.Length + _identifierBytes.Length];
+        domain.CopyTo(transcript);
+        _identifierBytes.AsSpan().CopyTo(transcript[domain.Length..]);
+        return Convert.ToHexString(HMACSHA256.HashData(_key, transcript));
+    }
+
     internal bool UsesSameSecret(AiClientCredential other) =>
         CryptographicOperations.FixedTimeEquals(_key, other._key);
 

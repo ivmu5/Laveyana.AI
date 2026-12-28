@@ -4,6 +4,7 @@ using Laveyana.AI.Abstractions;
 using Laveyana.AI.Client;
 using Laveyana.AI.Host;
 using Laveyana.AI.Security;
+using Laveyana.AI.Tasks;
 
 await RunManifestChecksAsync();
 await RunCredentialFileChecksAsync();
@@ -148,10 +149,34 @@ static async Task RunLifecycleChecksAsync()
         Check.Equal("lifecycle test", events.Single(item => item.Kind == AiStreamEventKind.TextDelta).Text);
         Check.Equal(AiStreamEventKind.Completed, events.Last().Kind);
 
+        // A submitted task outlives its individual IPC connection. Its session and event
+        // cursor can be recovered independently, including after a real host restart.
+        var durable = (IAiTaskClient)client;
+        var session = await durable.CreateSessionAsync("test-echo", "echo");
+        var task = await durable.SubmitAsync(session.Id, [new AiMessage(AiRole.User, "durable lifecycle")]);
+        using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+        {
+            while (!(task = await durable.GetTaskAsync(task.Id, deadline.Token)).IsTerminal)
+                await Task.Delay(25, deadline.Token);
+        }
+        Check.Equal(AiTaskStatus.Completed, task.Status);
+        Check.Equal(session.Id, (await durable.ListSessionsAsync()).Single().Id);
+        Check.Equal(task.Id, (await durable.ListTasksAsync(session.Id)).Single().Id);
+        var firstPage = await durable.ReadEventsAsync(task.Id, limit: 1);
+        Check.Equal("durable lifecycle", firstPage.Events.Single().Value.Text);
+        Check.Equal(true, firstPage.HasMore);
+        var endPage = await durable.ReadEventsAsync(task.Id, firstPage.NextCursor);
+        Check.Equal(AiStreamEventKind.Completed, endPage.Events.Single().Value.Kind);
+        Check.Equal(false, endPage.HasMore);
+
         var second = await new InstalledAiServiceDiscovery(store, secondCredential, 500).DiscoverAsync();
         Check.Equal(AiServiceStatus.Available, second.Status);
         var denied = await Check.ThrowsAsync<AiException>(() => second.Client!.GetModelsAsync("test-echo").AsTask());
         Check.Equal(AiErrorCode.AuthorizationDenied, denied.Code);
+        var otherTasks = (IAiTaskClient)second.Client!;
+        Check.Equal(0, (await otherTasks.ListSessionsAsync()).Count);
+        var taskDenied = await Check.ThrowsAsync<AiException>(() => otherTasks.GetTaskAsync(task.Id).AsTask());
+        Check.Equal(AiErrorCode.AuthorizationDenied, taskDenied.Code);
 
         await RunCliAsync(host, directory.Path, "stop", [], "stopped");
         await RunCliAsync(host, directory.Path, "stop", [], "stopped");
@@ -162,7 +187,14 @@ static async Task RunLifecycleChecksAsync()
         await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running");
         Check.Equal(AiServiceStatus.AccessDenied,
             (await new InstalledAiServiceDiscovery(store, secondCredential, 500).DiscoverAsync()).Status);
-        Check.Equal(AiServiceStatus.Available, (await discovery.DiscoverAsync()).Status);
+        var restarted = await discovery.DiscoverAsync();
+        Check.Equal(AiServiceStatus.Available, restarted.Status);
+        var reattached = (IAiTaskClient)restarted.Client!;
+        Check.Equal(AiTaskStatus.Completed, (await reattached.GetTaskAsync(task.Id)).Status);
+        Check.Equal("durable lifecycle", (await reattached.ReadEventsAsync(task.Id, limit: 1)).Events.Single().Value.Text);
+        await reattached.DeleteTaskAsync(task.Id);
+        await reattached.DeleteSessionAsync(session.Id);
+        Check.Equal(0, (await reattached.ListSessionsAsync()).Count);
         await RunCliAsync(host, directory.Path, "stop", [], "stopped");
         await RunCliAsync(host, directory.Path, "uninstall", [], "uninstalled");
         await RunCliAsync(host, directory.Path, "status", [], "not-installed");

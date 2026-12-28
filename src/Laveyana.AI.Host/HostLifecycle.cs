@@ -177,7 +177,8 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
 
         IAiProvider[] providers = enableTestFixture ? [new HostFixtureProvider()] : [];
         AiServiceProviderBinding[] bindings = enableTestFixture ? [new(HostFixtureProvider.ProviderId)] : [];
-        await AiHostRuntime.RunAsync(manifest, providers, bindings, clients, cancellationToken).ConfigureAwait(false);
+        await AiHostRuntime.RunAsync(manifest, providers, bindings, clients, cancellationToken,
+            Path.Combine(store.InstallationDirectory, "tasks")).ConfigureAwait(false);
     }
 
     public string ProvisionClient(string clientId, string? providerId)

@@ -28,7 +28,10 @@ flowchart TD
 | Security | Provisioned client identities, scoped provider grants, admission limits |
 | Service | Persistent named-pipe listeners, authenticated IPC dispatch |
 | Host | Per-user executable composition and installation lifecycle |
-| Providers.ChatGPT | Official ChatGPT plan transport adapter; separate provider authority |
+| Providers.ChatGPT | Official ChatGPT plan transport adapter and issued-client PKCE preparation |
+| Android.Transport | Platform-neutral bounded Binder command dispatcher |
+| Android.Client / Android.Host | Android explicit binding and package identity integration |
+| Tasks | Desktop durable session/task backend, owner-scoped records and priority worker |
 
 Additional providers will be independently versioned. BrowserBridge is an independent optional
 experimental integration and is not required by the public modules.
@@ -45,8 +48,9 @@ experimental integration and is not required by the public modules.
 - Keep host selection pinned through an operation. Never retry a dispatched operation implicitly.
 - Text deltas are ordered and are followed by one validated terminal completion. Failure and
   cancellation never produce fabricated success.
-- A request identifier is not a durable idempotency key. Persistent requests and reattachment
-  are separate roadmap work.
+- A normal request identifier is not a durable idempotency key. The durable task API issues
+  its own session and task identifiers; submitted work is persisted before dispatch. A lost
+  response is recovered via listing and event cursors, not by resubmission.
 - Reserved capabilities (files, images, tools) are not implemented simply because a flag exists.
 
 ## Local-service trust
@@ -69,8 +73,14 @@ host restart form the initial revocation boundary. Remote transport will need it
 and encrypted channel and threat model.
 
 Do not expose provider-managed session identifiers through the service until ownership and
-creation are represented by explicit service APIs. Client-provided message history is distinct
-from a durable server-owned conversation.
+creation are represented by explicit service APIs. Client-provided message history remains explicit in durable tasks; local session IDs group
+operations with a fixed provider/model/account scope and are never forwarded as remote IDs.
+A persisted owner binding is tied to the client credential generation. A different credential with
+the same client name cannot inherit the prior owner's records. Running operations interrupted by
+host shutdown or failure are not dispatched again.
+
+For details of the desktop store and Binder transport see [durable tasks](durable-tasks.md)
+and [Android integration](android.md).
 
 ## ChatGPT provider
 
@@ -99,4 +109,6 @@ access or refresh token through the service.
    authorization, and applicable provider eligibility checks.
 
 Long-running and live tests are opt-in. Default CI runs deterministic build and contract checks
-on Linux and Windows.
+on Linux and Windows, including the neutral Android transport. Android workload compilation
+runs manually or on dedicated `review/android-*` branches; device tests require physical or
+emulated devices and are not implied by compilation.

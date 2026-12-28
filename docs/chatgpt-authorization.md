@@ -34,3 +34,13 @@ Client applications must never receive the service's provider access or refresh 
 Existing website chats are not part of this provider's authorized session contract.
 
 R04 remains gated; the transport's fake-HTTP tests do not establish live access.
+
+## Prepared authorization component
+
+`ChatGptPlanAuthorizationAttempt` prepares a consent URL and a one-time code exchange
+for an already issued client identifier. It uses fresh PKCE S256, state and nonce; requires
+the selected exact loopback callback; refuses mismatched client identifiers, duplicate
+parameters, expired attempts and repeated exchange. Deterministic tests use only fixtures.
+It does not register a client, open a browser, send code exchange requests, verify ID tokens
+or store/refresh credentials. The host must implement these steps after eligibility and
+registration are established. Never log the consent URL, callback or exchange body.

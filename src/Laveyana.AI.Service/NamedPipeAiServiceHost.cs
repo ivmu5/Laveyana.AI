@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Laveyana.AI.Security;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.IPC;
+using Laveyana.AI.Tasks;
 
 namespace Laveyana.AI.Service;
 
@@ -22,10 +23,11 @@ public sealed class NamedPipeAiServiceHost
     private readonly IAiClient _runtime;
     private readonly NamedPipeAiServiceOptions _options;
     private readonly AiServiceAccessControl? _accessControl;
+    private readonly AiDurableTaskService? _tasks;
     private int _running;
 
     public NamedPipeAiServiceHost(IAiClient runtime, NamedPipeAiServiceOptions options,
-        AiServiceAccessControl? accessControl = null)
+        AiServiceAccessControl? accessControl = null, AiDurableTaskService? tasks = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(options);
@@ -40,6 +42,7 @@ public sealed class NamedPipeAiServiceHost
         _runtime = runtime;
         _options = options;
         _accessControl = accessControl;
+        _tasks = tasks;
     }
 
     public async Task RunAsync(CancellationToken stoppingToken = default)
@@ -236,7 +239,8 @@ public sealed class NamedPipeAiServiceHost
             client is null || hello.ClientNonce is not { Length: AiClientCredential.NonceSize } ||
             hello.ServerNonce is not null || hello.Proof is not null ||
             hello.ProviderId is not null || hello.Request is not null ||
-            hello.Models is not null || hello.Event is not null || hello.Error is not null)
+            hello.Models is not null || hello.Event is not null || hello.Error is not null ||
+            hello.TaskCommand is not null || hello.TaskResult is not null)
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
         }
@@ -255,6 +259,7 @@ public sealed class NamedPipeAiServiceHost
             proof.ClientId is not null || proof.ClientNonce is not null || proof.ServerNonce is not null ||
             proof.ProviderId is not null || proof.Request is not null ||
             proof.Models is not null || proof.Event is not null || proof.Error is not null ||
+            proof.TaskCommand is not null || proof.TaskResult is not null ||
             !client.Credential.VerifyClientProof(hello.ClientNonce, serverNonce, proof.Proof))
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
@@ -292,7 +297,8 @@ public sealed class NamedPipeAiServiceHost
     {
         if (request.Version != 0 || request.ClientId is not null ||
             request.ClientNonce is not null || request.ServerNonce is not null || request.Proof is not null ||
-            request.Models is not null || request.Event is not null || request.Error is not null)
+            request.Models is not null || request.Event is not null || request.Error is not null || request.TaskResult is not null ||
+            (request.Kind != AiIpcFrameKind.TaskCommand && request.TaskCommand is not null))
         {
             throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid IPC operation envelope.");
         }
@@ -326,6 +332,18 @@ public sealed class NamedPipeAiServiceHost
                 using var admission = await _accessControl!.AcquireStreamAsync(client, request.Request, cancellationToken)
                     .ConfigureAwait(false);
                 await StreamResponseAsync(stream, request.Request, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            case AiIpcFrameKind.TaskCommand when request.ProviderId is null && request.Request is null &&
+                request.TaskCommand is { } command:
+            {
+                if (_tasks is null)
+                    throw new AiException(AiErrorCode.CapabilityNotSupported, "Durable tasks are not enabled.");
+                cancellationToken.ThrowIfCancellationRequested();
+                var result = DurableTaskDispatcher.Execute(_tasks, client, command);
+                await AiIpcProtocol.WriteAsync(stream,
+                    new AiIpcFrame(AiIpcFrameKind.TaskResult, TaskResult: result), cancellationToken).ConfigureAwait(false);
                 return;
             }
 

@@ -6,6 +6,8 @@ using Laveyana.AI.Providers.ChatGPT;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("Issued-client PKCE authorization request and single-use exchange", AuthorizationTests.PkceAsync),
+    ("Invalid callback, consent denial and attempt expiry", AuthorizationTests.NegativeAsync),
     ("Account-specific model catalog", CatalogAsync),
     ("OAuth SSE request and completion", StreamAsync),
     ("Wrong account, session or capability", InvalidSelectionAsync),

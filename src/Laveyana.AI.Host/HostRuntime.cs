@@ -4,6 +4,7 @@ using Laveyana.AI.Client;
 using Laveyana.AI.Core;
 using Laveyana.AI.Security;
 using Laveyana.AI.Service;
+using Laveyana.AI.Tasks;
 
 namespace Laveyana.AI.Host;
 
@@ -16,7 +17,8 @@ public static class AiHostRuntime
         IEnumerable<IAiProvider> providers,
         IEnumerable<AiServiceProviderBinding> bindings,
         IEnumerable<AiServiceClientRegistration> clients,
-        CancellationToken stoppingToken = default)
+        CancellationToken stoppingToken = default,
+        string? durableStoreDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(providers);
@@ -43,7 +45,8 @@ public static class AiHostRuntime
 
         var runtime = new AiRuntime(registry);
         var access = new AiServiceAccessControl(bindingSnapshot, clients);
-        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access);
+        await using var tasks = durableStoreDirectory is null ? null : new AiDurableTaskService(runtime, access, durableStoreDirectory);
+        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access, tasks);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var dataTask = host.RunAsync(lifetime.Token);
         Task? controlTask = null;

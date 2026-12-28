@@ -79,3 +79,18 @@ Prepared coverage includes:
 
 The CI run for the reviewed batch head is the source of truth for build and runtime results.
 No live provider credential or Android device test is implied by these deterministic checks.
+
+## R04–R06 implementation batch
+
+The fast solution now includes the neutral Android transport and durable task projects
+and their deterministic harnesses. The existing provider harness checks PKCE, expired
+and duplicate callbacks, state/client mismatch and consent denial. The actual desktop
+host lifecycle harness exercises submitting a durable task, listing IDs, cursor paging,
+cross-client denial, restart reattachment and deletion. The task harness includes
+a separate worker process terminated during execution to verify conservative recovery.
+See the exact reviewed CI head for the outcome of these tests.
+
+The Android-specific client and host projects are built separately by the Android
+adapter compilation workflow, on explicit review branches or manual dispatch. The
+workflow does not install or run APKs on a device. No live ChatGPT account test is
+performed by any CI workflow.

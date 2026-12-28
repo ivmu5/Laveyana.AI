@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Laveyana.AI.Android.Transport/Laveyana.AI.Android.Transport.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Client/Laveyana.AI.Client.csproj" />
+  </ItemGroup>
+</Project>
