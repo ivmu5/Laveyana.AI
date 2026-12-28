@@ -122,17 +122,33 @@ public sealed class AiServiceAccessControl
         AiRequest request,
         CancellationToken cancellationToken = default)
     {
+        var gate = ValidateStream(client, request, cancellationToken);
+        return AcquireAsync(client, gate, cancellationToken);
+    }
+
+    /// <summary>Validates an authenticated client's request without consuming an admission slot.</summary>
+    /// <remarks>Dispatch must still acquire a lease. Do not use this as a substitute for admission.</remarks>
+    public void AuthorizeStream(
+        AiServiceClientRegistration client,
+        AiRequest request,
+        CancellationToken cancellationToken = default) =>
+        _ = ValidateStream(client, request, cancellationToken);
+
+    private ProviderGate ValidateStream(
+        AiServiceClientRegistration client,
+        AiRequest request,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(request);
         if (request.SessionId is not null)
         {
             // Remote session ownership is not established by this protocol. Accepting
             // arbitrary session identifiers could expose another client's conversation.
-            throw new AiException(AiErrorCode.AuthorizationDenied, "Service-owned sessions are not available.");
+            throw new AiException(AiErrorCode.AuthorizationDenied, "Provider-managed session identifiers are not accepted by this service.");
         }
 
-        var gate = Authorize(client, request.ProviderId, streaming: true, request.AccountId, cancellationToken);
-        return AcquireAsync(client, gate, cancellationToken);
+        return Authorize(client, request.ProviderId, streaming: true, request.AccountId, cancellationToken);
     }
 
     private ProviderGate Authorize(

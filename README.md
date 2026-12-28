@@ -46,10 +46,15 @@ the same OS identity.
 - Host: Windows-oriented per-user lifecycle and installation-aware IPC; Linux is covered by
   deterministic cross-process checks.
 - ChatGPT: documented Responses transport using authorized ChatGPT plan OAuth credentials,
-  not a completed OAuth login or evidence of live service access.
-- Android: common abstractions; platform service/Binder integration and device checks are future work.
-- Durable state, service-owned sessions, priority scheduling, attachments and tools are future
-  contract stages.
+  with issued-client PKCE/callback preparation, not a completed OAuth login or evidence of live service access.
+- Android: Binder host/client integration libraries and bounded transport; requires an Android
+  app to declare and compose the service, signature permission and package trust configuration.
+  Device and background lifecycle verification remain separate; see [Android integration](docs/android.md).
+- Durable tasks: registered client-owned sessions, persistent operations, priority scheduling,
+  cancellation and cursor-based event reattachment through the desktop host. Obtain
+  `IAiTaskClient` from the discovered service client; never fall back to embedded mode for durable
+  operations. See [durable tasks](docs/durable-tasks.md). Android durable transport, attachments
+  and tools are not yet implemented.
 - BrowserBridge is an independent optional experimental integration. Its implementation is not
   part of this solution.
 

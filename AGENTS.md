@@ -14,6 +14,8 @@ Read this file first; do not scan the whole repository when a task concerns one 
 | Wire frames, handshake and transport | `src/Laveyana.AI.IPC` |
 | Local host and access enforcement | `src/Laveyana.AI.Service` and `src/Laveyana.AI.Security` |
 | Host executable and installation lifecycle | `src/Laveyana.AI.Host` |
+| Android Binder host/client and transport | `src/Laveyana.AI.Android.*` and `docs/android.md` |
+| Durable local task backend, explicit session ownership | `src/Laveyana.AI.Tasks`, task DTOs in Abstractions, `docs/durable-tasks.md` |
 | Official ChatGPT plan transport | `src/Laveyana.AI.Providers.ChatGPT` |
 | Cross-module design and next stages | `docs/architecture.md` and `docs/development-context.md` |
 
@@ -35,7 +37,8 @@ Do not replay dispatched operations automatically.
 - Keep the existing noncommercial Laveyana license. Optional experimental adapters remain
   separate; no public component depends on BrowserBridge implementation.
 - Use `bash scripts/check.sh` or `./scripts/check.ps1`. Default CI runs fast deterministic
-  checks on Linux and Windows; live/long-running checks require explicit execution.
+  checks on Linux and Windows; live/long-running checks require explicit execution. Android
+  workload compilation is manual or restricted to explicit `review/android-*` branches.
 - Submit changes through a PR. Merge only the exact reviewed head after required CI succeeds.
   Never publish releases or enable live credentials without approval.
 - Update the short development checkpoint after each batch; state what is compiled/tested,

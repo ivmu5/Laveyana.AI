@@ -330,6 +330,12 @@ static void CheckCredentialProofs()
     Assert(!credential.VerifyClientProof(clientNonce, serverNonce, clientProof), "Nonce change ignored.");
     Assert(!credential.VerifyServerProof(clientNonce, serverNonce, [1]), "Malformed proof accepted.");
     Assert(credential.ClientId == "fixture", "The public credential identity was lost.");
+    var binding = credential.GetOwnershipBinding();
+    Assert(binding.Length == 64 && binding == CreateCredential().GetOwnershipBinding(),
+        "Durable owner binding changed across credential instances.");
+    Assert(binding != CreateCredential("other").GetOwnershipBinding() &&
+        binding != CreateCredential(difference: 1).GetOwnershipBinding() &&
+        binding != Convert.ToHexString(clientProof), "Durable ownership was not domain/identity separated.");
     try
     {
         _ = JsonSerializer.Serialize(credential);

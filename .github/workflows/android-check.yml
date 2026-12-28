@@ -1,0 +1,29 @@
+name: Android adapter compilation
+# Android workload setup is intentionally separate from default quick checks.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'review/android-*'
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: dotnet workload install android
+      - name: Install Android SDK requirements
+        run: dotnet build src/Laveyana.AI.Android.Client/Laveyana.AI.Android.Client.csproj -t:InstallAndroidDependencies -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME" -p:AcceptAndroidSDKLicenses=True
+      - name: Build client and host adapters
+        run: |
+          dotnet build src/Laveyana.AI.Android.Client/Laveyana.AI.Android.Client.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+          dotnet build src/Laveyana.AI.Android.Host/Laveyana.AI.Android.Host.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
