@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>28</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <ApplicationId>com.laveyana.ai</ApplicationId>
+    <ApplicationTitle>Laveyana AI Host</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+    <AndroidPackageFormats>apk</AndroidPackageFormats>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Laveyana.AI.Android.Host/Laveyana.AI.Android.Host.csproj" />
+    <ProjectReference Include="../Laveyana.AI.Core/Laveyana.AI.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -11,6 +11,7 @@ public sealed record AiTaskOptions
     public int MaximumOutstandingTasksPerOwner { get; init; } = 4;
     public int MaximumRequestCharacters { get; init; } = 128 * 1024;
     public int MaximumOutputCharacters { get; init; } = 128 * 1024;
+    public int MaximumEventCharacters { get; init; } = 128 * 1024;
     public int MaximumMessages { get; init; } = 128;
     public int MaximumEvents { get; init; } = 2048;
 
@@ -23,6 +24,7 @@ public sealed record AiTaskOptions
             MaximumOutstandingTasksPerOwner < 1 || MaximumOutstandingTasksPerOwner > MaximumTasksPerOwner ||
             MaximumRequestCharacters is < 1 or > 128 * 1024 ||
             MaximumOutputCharacters is < 1 or > 128 * 1024 ||
+            MaximumEventCharacters is < 2 or > 128 * 1024 ||
             MaximumMessages is < 1 or > 128 || MaximumEvents is < 2 or > 2048)
         {
             throw new ArgumentOutOfRangeException(nameof(AiTaskOptions), "Invalid durable task limits.");

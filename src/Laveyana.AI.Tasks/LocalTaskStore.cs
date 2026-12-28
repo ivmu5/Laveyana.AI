@@ -1,7 +1,4 @@
-using System.Runtime.Versioning;
-using System.Security.AccessControl;
 using System.Security.Cryptography;
-using System.Security.Principal;
 using System.Text.Json;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.Client;
@@ -24,7 +21,7 @@ internal sealed class LocalTaskStore : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         _directory = Path.GetFullPath(directory);
-        EnsurePrivateDirectory(_directory);
+        AiOwnerOnlyDirectory.Ensure(_directory);
         var lockPath = Path.Combine(_directory, ".writer");
         if (!File.Exists(lockPath))
         {
@@ -111,53 +108,4 @@ internal sealed class LocalTaskStore : IDisposable
 
     private string RecordPath(string kind, Guid id) => Path.Combine(_directory, $"{kind}-{id:N}.json");
 
-    private static void EnsurePrivateDirectory(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            EnsurePrivateWindowsDirectory(path);
-        }
-        else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-        {
-            const UnixFileMode ownerMode = UnixFileMode.UserRead | UnixFileMode.UserWrite |
-                UnixFileMode.UserExecute;
-            Directory.CreateDirectory(path, ownerMode);
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-                File.GetUnixFileMode(path) != ownerMode)
-                throw new UnauthorizedAccessException("Task directory permissions must be owner-only.");
-        }
-        else
-            throw new PlatformNotSupportedException("The private desktop task store is unavailable on this platform.");
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void EnsurePrivateWindowsDirectory(string path)
-    {
-        using var identity = WindowsIdentity.GetCurrent();
-        var user = identity.User ?? throw new UnauthorizedAccessException("No current Windows user.");
-        var localSystem = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var directory = new DirectoryInfo(path);
-        if (!directory.Exists)
-        {
-            var security = new DirectorySecurity();
-            security.SetOwner(user);
-            security.SetAccessRuleProtection(true, false);
-            security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None, AccessControlType.Allow));
-            directory.Create(security);
-            directory.Refresh();
-        }
-        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new UnauthorizedAccessException("A linked task directory is not allowed.");
-        var existing = directory.GetAccessControl();
-        if (!user.Equals(existing.GetOwner(typeof(SecurityIdentifier))) || !existing.AreAccessRulesProtected)
-            throw new UnauthorizedAccessException("Task directory permissions must be owner-only.");
-        foreach (FileSystemAccessRule rule in existing.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                !user.Equals(rule.IdentityReference) && !localSystem.Equals(rule.IdentityReference))
-                throw new UnauthorizedAccessException("Task directory permissions must be owner-only.");
-        }
-    }
 }

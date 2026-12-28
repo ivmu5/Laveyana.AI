@@ -27,3 +27,8 @@ jobs:
         run: |
           dotnet build src/Laveyana.AI.Android.Client/Laveyana.AI.Android.Client.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
           dotnet build src/Laveyana.AI.Android.Host/Laveyana.AI.Android.Host.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+      - name: Build standalone host and diagnostic APKs
+        run: |
+          dotnet build src/Laveyana.AI.Android.App/Laveyana.AI.Android.App.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+          dotnet build src/Laveyana.AI.Android.Diagnostic/Laveyana.AI.Android.Diagnostic.csproj -c Release -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"
+          dotnet build src/Laveyana.AI.Android.Diagnostic/Laveyana.AI.Android.Diagnostic.csproj -c Release -p:DiagnosticDenied=true -p:AndroidSdkDirectory="$ANDROID_HOME" -p:JavaSdkDirectory="$JAVA_HOME"

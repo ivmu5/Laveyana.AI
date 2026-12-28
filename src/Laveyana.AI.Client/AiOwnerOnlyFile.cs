@@ -33,7 +33,7 @@ public static class AiOwnerOnlyFile
             {
                 ValidateWindowsAccess(stream);
             }
-            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
             {
                 if ((File.GetUnixFileMode(path) & NonOwnerPermissions) != 0)
                 {
@@ -107,7 +107,7 @@ public static class AiOwnerOnlyFile
             return CreateWindowsOwnerOnly(path);
         }
 
-        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() || OperatingSystem.IsAndroid())
         {
             return new FileStream(path, new FileStreamOptions
             {

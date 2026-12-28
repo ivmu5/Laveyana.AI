@@ -22,6 +22,7 @@ public sealed class AiDurableTaskService : IAsyncDisposable
     private long _sequence;
     private Guid _activeId;
     private CancellationTokenSource? _active;
+    private Task? _activeCancelTask;
     private bool _stopping;
     private Task? _disposeTask;
     private Exception? _fault;
@@ -161,8 +162,6 @@ public sealed class AiDurableTaskService : IAsyncDisposable
 
     public AiTaskSnapshot Cancel(AiServiceClientRegistration owner, Guid taskId)
     {
-        CancellationTokenSource? cancellation = null;
-        AiTaskSnapshot snapshot;
         lock (_gate)
         {
             EnsureAvailable();
@@ -172,21 +171,13 @@ public sealed class AiDurableTaskService : IAsyncDisposable
             {
                 record = ChangeStatus(record, status == AiTaskStatus.Queued ?
                     AiTaskStatus.Cancelled : AiTaskStatus.CancellationRequested);
-                if (status == AiTaskStatus.Running && _activeId == taskId)
-                    cancellation = _active;
+                if (status == AiTaskStatus.Running && _activeId == taskId && _active is not null)
+                    _activeCancelTask ??= _active.CancelAsync();
             }
-            snapshot = record.Task;
+            // CancelAsync marks the token cancelled synchronously without executing foreign
+            // provider callbacks on Binder or named-pipe request threads.
+            return record.Task;
         }
-        // Never invoke foreign cancellation callbacks while holding the state lock.
-        if (cancellation is not null)
-        {
-            try { cancellation.Cancel(); }
-            catch (Exception exception) when (exception is ObjectDisposedException or AggregateException)
-            {
-                // Execution might already have terminated; the persisted cancellation request remains authoritative.
-            }
-        }
-        return snapshot;
     }
 
     public void DeleteTask(AiServiceClientRegistration owner, Guid taskId)
@@ -220,6 +211,7 @@ public sealed class AiDurableTaskService : IAsyncDisposable
         lock (_gate)
         {
             _stopping = true;
+            if (_active is not null) _activeCancelTask ??= _active.CancelAsync();
             _disposeTask ??= Task.Run(StopAsync);
             return new ValueTask(_disposeTask);
         }
@@ -275,7 +267,7 @@ public sealed class AiDurableTaskService : IAsyncDisposable
                         // Mark Running durably before any potential provider invocation. An uncertain
                         // outcome can never be silently replayed after a crash.
                         record = ChangeStatus(record, AiTaskStatus.Running);
-                        cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+                        cancellation = new CancellationTokenSource();
                         _activeId = record.Task.Id;
                         _active = cancellation;
                     }
@@ -289,12 +281,21 @@ public sealed class AiDurableTaskService : IAsyncDisposable
                 try { await ExecuteAsync(record, owner!, cancellation!).ConfigureAwait(false); }
                 finally
                 {
+                    Task? cancellationCompletion;
                     lock (_gate)
                     {
                         _activeId = Guid.Empty;
                         _active = null;
+                        cancellationCompletion = _activeCancelTask;
+                        _activeCancelTask = null;
                     }
-                    cancellation!.Dispose();
+                    try
+                    {
+                        if (cancellationCompletion is not null)
+                            await cancellationCompletion.ConfigureAwait(false);
+                    }
+                    catch (Exception) { /* Provider cancellation callbacks cannot leak the operation. */ }
+                    finally { cancellation!.Dispose(); }
                 }
             }
         }
@@ -380,12 +381,26 @@ public sealed class AiDurableTaskService : IAsyncDisposable
             if (_fault is not null)
                 throw new InvalidOperationException("The durable task store is unavailable.");
             // Reserve a final record for the completion event. Empty deltas also count toward the cap.
-            if (current.Events.Length >= _options.MaximumEvents - 1 ||
-                current.Events.Sum(item => (long)(item.Value.Text?.Length ?? 0)) + streamEvent.Text!.Length >
+            var text = streamEvent.Text!;
+            if (current.Events.Sum(item => (long)(item.Value.Text?.Length ?? 0)) + text.Length >
                     _options.MaximumOutputCharacters)
                 throw Limit("The durable output limit was reached.");
-            var events = current.Events.Append(new AiTaskEvent(current.Events.Length + 1, streamEvent)).ToArray();
-            ChangeStatus(current with { Events = events }, AiTaskStatus.Running);
+            var events = current.Events.ToList();
+            // The desktop default preserves every provider delta. Constrained transports can split
+            // large deltas without changing the concatenated text or cutting a surrogate pair.
+            var offset = 0;
+            do
+            {
+                if (events.Count >= _options.MaximumEvents - 1)
+                    throw Limit("The durable output limit was reached.");
+                var count = Math.Min(text.Length - offset, _options.MaximumEventCharacters);
+                if (offset + count < text.Length && char.IsHighSurrogate(text[offset + count - 1]))
+                    count--;
+                events.Add(new AiTaskEvent(events.Count + 1,
+                    new AiStreamEvent(AiStreamEventKind.TextDelta, text.Substring(offset, count))));
+                offset += count;
+            } while (offset < text.Length);
+            ChangeStatus(current with { Events = events.ToArray() }, AiTaskStatus.Running);
         }
     }
 
@@ -446,7 +461,8 @@ public sealed class AiDurableTaskService : IAsyncDisposable
                 if (item is null || item.Value is null || item.Sequence != index + 1 ||
                     (isCompletion
                         ? item.Value.Kind != AiStreamEventKind.Completed || item.Value.Text is not null
-                        : item.Value.Kind != AiStreamEventKind.TextDelta || item.Value.Text is null || !IsWellFormed(item.Value.Text)))
+                        : item.Value.Kind != AiStreamEventKind.TextDelta || item.Value.Text is null ||
+                            item.Value.Text.Length > _options.MaximumEventCharacters || !IsWellFormed(item.Value.Text)))
                     throw new InvalidDataException("Invalid persisted event sequence.");
                 outputCharacters += item.Value.Text?.Length ?? 0;
             }

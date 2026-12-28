@@ -5,6 +5,7 @@ using Laveyana.AI.Core;
 using Laveyana.AI.Security;
 using Laveyana.AI.Service;
 using Laveyana.AI.Tasks;
+using Laveyana.AI.Content;
 
 namespace Laveyana.AI.Host;
 
@@ -18,7 +19,8 @@ public static class AiHostRuntime
         IEnumerable<AiServiceProviderBinding> bindings,
         IEnumerable<AiServiceClientRegistration> clients,
         CancellationToken stoppingToken = default,
-        string? durableStoreDirectory = null)
+        string? durableStoreDirectory = null,
+        string? attachmentStoreDirectory = null, IEnumerable<string>? attachmentClientIds = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(providers);
@@ -46,7 +48,11 @@ public static class AiHostRuntime
         var runtime = new AiRuntime(registry);
         var access = new AiServiceAccessControl(bindingSnapshot, clients);
         await using var tasks = durableStoreDirectory is null ? null : new AiDurableTaskService(runtime, access, durableStoreDirectory);
-        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access, tasks);
+        if ((attachmentStoreDirectory is null) != (attachmentClientIds is null))
+            throw new ArgumentException("Attachment storage and explicit client grants must be configured together.");
+        using var attachments = attachmentStoreDirectory is null ? null :
+            new AiAttachmentStore(attachmentStoreDirectory, access, attachmentClientIds!);
+        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access, tasks, attachments);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var dataTask = host.RunAsync(lifetime.Token);
         Task? controlTask = null;

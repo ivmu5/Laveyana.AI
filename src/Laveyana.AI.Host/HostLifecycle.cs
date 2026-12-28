@@ -25,7 +25,7 @@ internal sealed record HostLaunchTarget(string ExecutablePath, string? AssemblyP
             string.Equals(AssemblyPath, manifest.HostAssemblyPath, comparison);
     }
 
-    private ProcessStartInfo CreateServeStartInfo(string directory, bool enableTestFixture)
+    private ProcessStartInfo CreateServeStartInfo(string directory, bool enableTestFixture, IReadOnlyList<string>? attachmentClients)
     {
         var startInfo = new ProcessStartInfo(ExecutablePath)
         {
@@ -47,12 +47,17 @@ internal sealed record HostLaunchTarget(string ExecutablePath, string? AssemblyP
         {
             startInfo.ArgumentList.Add("--test-fixture");
         }
+        if (attachmentClients is not null)
+        {
+            startInfo.ArgumentList.Add("--attachment-clients");
+            startInfo.ArgumentList.Add(string.Join(",", attachmentClients));
+        }
         return startInfo;
     }
 
-    public Process StartDetached(string directory, bool enableTestFixture)
+    public Process StartDetached(string directory, bool enableTestFixture, IReadOnlyList<string>? attachmentClients = null)
     {
-        var startInfo = CreateServeStartInfo(directory, enableTestFixture);
+        var startInfo = CreateServeStartInfo(directory, enableTestFixture, attachmentClients);
         // The child's own redirected streams do not prevent inheriting the short-lived
         // CLI's originals on Windows. In particular, a host must not hold its caller's
         // output-pipe write handles open for the entire server lifetime.
@@ -105,7 +110,7 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
             (manifest.HostAssemblyPath is null || File.Exists(manifest.HostAssemblyPath)) ? "stopped" : "unavailable";
     }
 
-    public async Task StartAsync(bool enableTestFixture, CancellationToken cancellationToken)
+    public async Task StartAsync(bool enableTestFixture, CancellationToken cancellationToken, IReadOnlyList<string>? attachmentClients = null)
     {
         var manifest = RequireInstalled();
         if (await HostControlPipe.SendAsync(manifest, HostControlPipe.Ping, ControlTimeoutMilliseconds, cancellationToken)
@@ -116,7 +121,7 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
 
         // If another CLI is starting the same host, let it complete rather than killing a PID.
         using var process = IsLockFree()
-            ? target.StartDetached(store.InstallationDirectory, enableTestFixture)
+            ? target.StartDetached(store.InstallationDirectory, enableTestFixture, attachmentClients)
             : null;
         process?.StandardInput.Close();
         var stopwatch = Stopwatch.StartNew();
@@ -169,7 +174,7 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
         throw new TimeoutException("Host did not stop within the shutdown deadline.");
     }
 
-    public async Task ServeAsync(bool enableTestFixture, CancellationToken cancellationToken)
+    public async Task ServeAsync(bool enableTestFixture, CancellationToken cancellationToken, IReadOnlyList<string>? attachmentClients = null)
     {
         using var installationLock = AcquireLock();
         var manifest = RequireInstalled();
@@ -178,7 +183,9 @@ internal sealed class HostLifecycle(AiInstallationManifestStore store, HostLaunc
         IAiProvider[] providers = enableTestFixture ? [new HostFixtureProvider()] : [];
         AiServiceProviderBinding[] bindings = enableTestFixture ? [new(HostFixtureProvider.ProviderId)] : [];
         await AiHostRuntime.RunAsync(manifest, providers, bindings, clients, cancellationToken,
-            Path.Combine(store.InstallationDirectory, "tasks")).ConfigureAwait(false);
+            Path.Combine(store.InstallationDirectory, "tasks"),
+            attachmentClients is null ? null : Path.Combine(store.InstallationDirectory, "attachments"),
+            attachmentClients).ConfigureAwait(false);
     }
 
     public string ProvisionClient(string clientId, string? providerId)

@@ -108,3 +108,11 @@ passed the same 64 groups on both platforms. The separate
 [Android workload build](https://github.com/ivmu5/Laveyana.AI/actions/runs/52397713161)
 successfully built both `net10.0-android` adapter libraries with zero build warnings
 and errors. Device and installable APK verification remain outstanding.
+
+
+## R05/R06 continuation
+
+Android opt-in CI builds standalone host and diagnostic APKs. The fast solution
+adds content tests, Android durable and file transport tests, and an actual desktop
+host attachment roundtrip/restart isolation check. GitHub CI outcomes are authoritative.
+Device testing and live-account testing remain separate.

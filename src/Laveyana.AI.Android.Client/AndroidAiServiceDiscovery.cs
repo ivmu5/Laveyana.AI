@@ -26,7 +26,7 @@ public sealed class AndroidAiServiceDiscovery : IAiServiceDiscovery
             using var connection = await _client.ConnectAsync(cancellationToken).ConfigureAwait(false);
             var response = await connection.CallAsync(new(AndroidAiCommand.Ping), cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            if (response.Kind == AndroidAiReplyKind.Ready) return new(AiServiceStatus.Available, _client);
+            if (response == new AndroidAiReply(AndroidAiReplyKind.Ready)) return new(AiServiceStatus.Available, _client);
             return new(response.Error == AiErrorCode.AuthorizationDenied ? AiServiceStatus.AccessDenied : AiServiceStatus.Incompatible);
         }
         catch (AiServiceConnectionException exception) { return new(exception.Status); }
@@ -36,7 +36,7 @@ public sealed class AndroidAiServiceDiscovery : IAiServiceDiscovery
 }
 
 /// <summary>Binder-backed IAiClient. Binds each invocation, performs one start, then polls bounded event frames.</summary>
-public sealed class AndroidBinderAiClient : IAiClient
+public sealed partial class AndroidBinderAiClient : AiAttachmentWireClient, IAiClient
 {
     private readonly Context _context;
     private readonly AndroidAiServiceOptions _options;
@@ -175,7 +175,7 @@ internal sealed class BindingConnection(Context context) : Java.Lang.Object, ISe
     }
     public void OnServiceDisconnected(ComponentName? name) => Disconnect(AiServiceStatus.Unavailable);
     public void OnBindingDied(ComponentName? name) => Disconnect(AiServiceStatus.Unavailable);
-    public void OnNullBinding(ComponentName? name) => Disconnect(AiServiceStatus.Incompatible);
+    public void OnNullBinding(ComponentName? name) => Disconnect(AiServiceStatus.Unavailable);
     private void Disconnect(AiServiceStatus status)
     {
         Volatile.Write(ref _disconnected, 1);
@@ -209,7 +209,9 @@ internal sealed class BindingConnection(Context context) : Java.Lang.Object, ISe
                 if (response.DataSize() > AndroidAiProtocol.MaximumParcelBytes)
                     throw AndroidBinderAiClient.Failure(AiServiceStatus.Incompatible);
                 var result = AndroidAiProtocol.Decode<AndroidAiReply>(response.CreateByteArray());
-                if (response.DataAvail() != 0) throw AndroidBinderAiClient.Failure(AiServiceStatus.Incompatible);
+                if (response.DataAvail() != 0 || (call.Command != AndroidAiCommand.Task && result.TaskResult is not null) ||
+                    (call.Command != AndroidAiCommand.Attachment && result.AttachmentResult is not null))
+                    throw AndroidBinderAiClient.Failure(AiServiceStatus.Incompatible);
                 return result;
             }
             finally { request.Recycle(); response.Recycle(); }

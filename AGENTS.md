@@ -15,6 +15,8 @@ Read this file first; do not scan the whole repository when a task concerns one 
 | Local host and access enforcement | `src/Laveyana.AI.Service` and `src/Laveyana.AI.Security` |
 | Host executable and installation lifecycle | `src/Laveyana.AI.Host` |
 | Android Binder host/client and transport | `src/Laveyana.AI.Android.*` and `docs/android.md` |
+| Standalone Android app and device diagnostics | `src/Laveyana.AI.Android.App`, `src/Laveyana.AI.Android.Diagnostic`, `docs/android-app.md` |
+| Files and rich provider/tool policy | `src/Laveyana.AI.Content`, attachment/rich DTOs in Abstractions, `docs/content.md` |
 | Durable local task backend, explicit session ownership | `src/Laveyana.AI.Tasks`, task DTOs in Abstractions, `docs/durable-tasks.md` |
 | Official ChatGPT plan transport | `src/Laveyana.AI.Providers.ChatGPT` |
 | Cross-module design and next stages | `docs/architecture.md` and `docs/development-context.md` |

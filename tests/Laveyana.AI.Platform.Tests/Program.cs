@@ -128,9 +128,9 @@ static async Task RunLifecycleChecksAsync()
 
         // The start CLI must exit and close both captured streams even while the detached
         // service is still running. Inherited Windows handles used to hold those pipes open.
-        await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running");
+        await RunCliAsync(host, directory.Path, "start", ["--test-fixture", "--attachment-clients", "platform-test"], "running");
         await RunCliAsync(host, directory.Path, "status", [], "running");
-        await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running"); // Idempotent.
+        await RunCliAsync(host, directory.Path, "start", ["--test-fixture", "--attachment-clients", "platform-test"], "running"); // Idempotent.
         await RunCliAsync(host, directory.Path, "uninstall", [], expectedExitCode: 1);
         await RunCliAsync(host, directory.Path, "revoke", ["--client-id", "second-client"], expectedExitCode: 1);
         Check.Equal(AiServiceStatus.AccessDenied,
@@ -169,10 +169,35 @@ static async Task RunLifecycleChecksAsync()
         Check.Equal(AiStreamEventKind.Completed, endPage.Events.Single().Value.Kind);
         Check.Equal(false, endPage.HasMore);
 
+        var files = (IAiAttachmentClient)client;
+        var payload = RandomNumberGenerator.GetBytes(80_003);
+        var upload = await files.BeginUploadAsync(new("data.bin", "application/octet-stream", payload.Length,
+            Convert.ToHexString(SHA256.HashData(payload))));
+        while (upload.NextOffset < payload.Length)
+        {
+            var offset = (int)upload.NextOffset;
+            upload = await files.WriteChunkAsync(upload.Id, offset, payload.AsMemory(offset,
+                Math.Min(AiAttachmentWireProtocol.MaximumChunkBytes, payload.Length - offset)));
+        }
+        var attachment = await files.CompleteUploadAsync(upload.Id);
+        using var downloaded = new MemoryStream();
+        long cursor = 0;
+        while (true)
+        {
+            var block = await files.ReadChunkAsync(attachment.Id, cursor, AiAttachmentWireProtocol.MaximumChunkBytes);
+            downloaded.Write(block.Bytes);
+            cursor += block.Bytes.Length;
+            if (block.IsLast) break;
+        }
+        Check.Equal(attachment.Sha256, Convert.ToHexString(SHA256.HashData(downloaded.ToArray())));
+        Check.Equal(1, (await files.ListAttachmentsAsync()).Count);
+
         var second = await new InstalledAiServiceDiscovery(store, secondCredential, 500).DiscoverAsync();
         Check.Equal(AiServiceStatus.Available, second.Status);
         var denied = await Check.ThrowsAsync<AiException>(() => second.Client!.GetModelsAsync("test-echo").AsTask());
         Check.Equal(AiErrorCode.AuthorizationDenied, denied.Code);
+        var fileDenied = await Check.ThrowsAsync<AiException>(() => ((IAiAttachmentClient)second.Client!).GetAttachmentAsync(attachment.Id).AsTask());
+        Check.Equal(AiErrorCode.AuthorizationDenied, fileDenied.Code);
         var otherTasks = (IAiTaskClient)second.Client!;
         Check.Equal(0, (await otherTasks.ListSessionsAsync()).Count);
         var taskDenied = await Check.ThrowsAsync<AiException>(() => otherTasks.GetTaskAsync(task.Id).AsTask());
@@ -184,11 +209,12 @@ static async Task RunLifecycleChecksAsync()
         Check.Equal(AiServiceStatus.Unavailable, (await discovery.DiscoverAsync()).Status);
 
         await RunCliAsync(host, directory.Path, "revoke", ["--client-id", "second-client"], "client-revoked");
-        await RunCliAsync(host, directory.Path, "start", ["--test-fixture"], "running");
+        await RunCliAsync(host, directory.Path, "start", ["--test-fixture", "--attachment-clients", "platform-test"], "running");
         Check.Equal(AiServiceStatus.AccessDenied,
             (await new InstalledAiServiceDiscovery(store, secondCredential, 500).DiscoverAsync()).Status);
         var restarted = await discovery.DiscoverAsync();
         Check.Equal(AiServiceStatus.Available, restarted.Status);
+        Check.Equal(0, (await ((IAiAttachmentClient)restarted.Client!).ListAttachmentsAsync()).Count);
         var reattached = (IAiTaskClient)restarted.Client!;
         Check.Equal(AiTaskStatus.Completed, (await reattached.GetTaskAsync(task.Id)).Status);
         Check.Equal("durable lifecycle", (await reattached.ReadEventsAsync(task.Id, limit: 1)).Events.Single().Value.Text);

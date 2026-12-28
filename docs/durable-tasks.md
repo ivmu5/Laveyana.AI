@@ -1,6 +1,6 @@
 # Durable task coordinator (R06)
 
-`Laveyana.AI.Tasks` provides a desktop service-side task coordinator with a shared set of
+`Laveyana.AI.Tasks` provides a local service-side task coordinator with a shared set of
 wire-ready DTOs in `Laveyana.AI.Abstractions`. It accepts an existing `IAiClient` runtime and
 `AiServiceAccessControl`. It does not own provider credentials or implement provider-specific
 sessions. The transport must authenticate callers before passing their actual
@@ -43,7 +43,7 @@ cancellation and deletion. Revoked records remain private and occupy retained st
 the host administrator performs offline retention maintenance or restores authorization.
 The central OS user and administrators remain within the existing local trust boundary.
 
-The coordinator uses a dedicated owner-only directory on Windows/Linux/macOS and an exclusive
+The coordinator uses a dedicated owner-only directory on Windows/Linux/macOS/Android and an exclusive
 writer lock; deploy it under an already trusted per-user application data parent, not a shared
 writable path. The file adapter uses protected, atomic replacement of bounded JSON records
 and flushes file contents before renaming. Process-crash recovery is tested separately; this
@@ -66,8 +66,9 @@ The deterministic task suite covers account and credential isolation, priority o
 event pagination, queued and active cancellation, retained data and credential replacement
 after restart, an actual child process kill during a persisted invocation, revoked queued work,
 output limits, malformed provider completion, admission and retention, storage permissions
-and exclusive writer ownership. The desktop store does not currently run on Android; the
-Android service needs a compatible app-private storage adapter.
+and exclusive writer ownership. The Android-neutral transport tests also cover bounded replay,
+credential ownership, death-token independence and generation shutdown. Actual Android filesystem,
+Binder and lifecycle behavior still require workload and signed-device validation.
 
 This stage implements text tasks and service-owned session scopes. Provider-managed conversation
 state, multimodal attachment/file transfer, executable tool calls and tool authorization are
@@ -98,3 +99,29 @@ submissions automatically. If connected to an older host, the optional operation
 fail as unsupported or invalid rather than triggering embedded execution. Uninstall
 removes the installation registration, not retained task data. Delete tasks/sessions
 explicitly while authorized, or manage their protected directory offline while stopped.
+
+
+## Android service client
+
+The Android bound-service base can opt in with `EnableDurableTasks` and creates its store
+under the host application's private `NoBackupFilesDir/ai-tasks`. The app must keep credentials
+stable for each unchanged registered package/signing pin; re-provisioning changes ownership.
+Use the same `IAiTaskClient` contract on the client returned by `AndroidAiServiceDiscovery`.
+The Binder protocol shares command/result validation with the desktop transport and does not
+use a death token for durable commands. Losing a client process or binding does not cancel
+a committed task. Keeping the host process alive is a separate Android service lifecycle
+policy; after a host process restart, queued work is rechecked while Running and
+CancellationRequested become Interrupted.
+
+Binder requests and responses are limited to 64 KiB of serialized JSON. Android hosts
+cap each persisted event at 8192 UTF-16 code units, splitting larger provider text deltas
+at Unicode boundaries without changing concatenated text. An event replay page may contain
+fewer events than requested to fit the byte budget; use NextCursor and HasMore rather than
+assuming the requested page size. Session and task lists are bounded to 8 retained sessions
+and 128 retained tasks per owner, respectively. Larger input payloads are rejected before
+dispatch. File descriptor and attachment transfer use separate future contracts.
+
+Explicit service activation/deactivation invalidates old Binder references before awaiting
+cooperative dispatcher and durable worker shutdown. A stopped service is unavailable, not
+an affirmative absence of installation. A provider that disregards cancellation can delay
+the next activation. Clients must release stale bindings before reconnecting.

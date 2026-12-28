@@ -1,6 +1,8 @@
 using System.Threading.Channels;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.Security;
+using Laveyana.AI.Tasks;
+using Laveyana.AI.Content;
 
 namespace Laveyana.AI.Android.Transport;
 
@@ -8,22 +10,29 @@ namespace Laveyana.AI.Android.Transport;
 public sealed record AndroidAiPrincipal(int Uid, AiServiceClientRegistration Registration);
 
 /// <summary>Non-blocking Binder request dispatcher. Provider work executes outside Binder call threads.</summary>
-public sealed class AndroidAiDispatcher : IDisposable
+public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
 {
     private readonly IAiClient _runtime;
     private readonly AiServiceAccessControl _access;
+    private readonly AiDurableTaskService? _durableTasks;
+    private readonly AiAttachmentStore? _attachments;
     private readonly int _maximumOperations;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _idleTimeout;
     private readonly object _gate = new();
     private readonly Dictionary<Guid, Operation> _operations = [];
+    private readonly HashSet<Task> _workers = [];
+    private int _stopping;
     private bool _disposed;
 
     public AndroidAiDispatcher(IAiClient runtime, AiServiceAccessControl access,
-        int maximumOperations = 8, TimeSpan? operationTimeout = null, TimeSpan? idleTimeout = null)
+        int maximumOperations = 8, TimeSpan? operationTimeout = null, TimeSpan? idleTimeout = null,
+        AiDurableTaskService? durableTasks = null, AiAttachmentStore? attachments = null)
     {
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _access = access ?? throw new ArgumentNullException(nameof(access));
+        _durableTasks = durableTasks;
+        _attachments = attachments;
         _maximumOperations = maximumOperations is > 0 and <= 128 ? maximumOperations :
             throw new ArgumentOutOfRangeException(nameof(maximumOperations));
         _operationTimeout = operationTimeout ?? TimeSpan.FromMinutes(10);
@@ -46,7 +55,7 @@ public sealed class AndroidAiDispatcher : IDisposable
             AndroidAiProtocol.Validate(call);
             lock (_gate)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
+                ObjectDisposedException.ThrowIf(_disposed || Volatile.Read(ref _stopping) != 0, this);
                 switch (call.Command)
                 {
                     case AndroidAiCommand.Ping:
@@ -60,8 +69,28 @@ public sealed class AndroidAiDispatcher : IDisposable
                         var operation = new Operation(Guid.NewGuid(), principal, disconnect, _operationTimeout, _idleTimeout, disconnectLease);
                         disconnectLease = null; // The operation owns the disconnect registration until worker cleanup.
                         _operations.Add(operation.Id, operation);
-                        _ = Task.Run(() => RunAsync(operation, call));
+                        var worker = Task.Run(() => RunAsync(operation, call));
+                        _workers.Add(worker);
+                        _ = worker.ContinueWith(completed =>
+                        {
+                            _ = completed.Exception; // Observe cleanup exceptions even without a stop waiter.
+                            lock (_gate) { _workers.Remove(completed); }
+                        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                         return new(AndroidAiReplyKind.Started, operation.Id);
+                    case AndroidAiCommand.Attachment:
+                        if (_attachments is null)
+                            throw new AiException(AiErrorCode.CapabilityNotSupported, "Attachment transfer is not enabled.");
+                        var fileReply = new AndroidAiReply(AndroidAiReplyKind.Attachment,
+                            AttachmentResult: AiAttachmentDispatcher.Execute(_attachments, principal.Registration, call.AttachmentCommand!));
+                        _ = AndroidAiProtocol.Encode(fileReply);
+                        return fileReply;
+                    case AndroidAiCommand.Task:
+                        if (_durableTasks is null)
+                            throw new AiException(AiErrorCode.CapabilityNotSupported, "Durable tasks are not enabled.");
+                        // Unlike ephemeral stream operations, a committed durable task is independent
+                        // of the calling UID's process lifetime. Only authenticated ownership matters.
+                        return AndroidAiProtocol.FitTaskResult(
+                            AiDurableTaskDispatcher.Execute(_durableTasks, principal.Registration, call.TaskCommand!));
                     case AndroidAiCommand.Cancel:
                     case AndroidAiCommand.Poll:
                         if (!_operations.TryGetValue(call.OperationId, out var current) || !current.Owner.Equals(principal))
@@ -129,14 +158,24 @@ public sealed class AndroidAiDispatcher : IDisposable
         }
     }
 
+    /// <summary>Reject all new commands immediately, without waiting for in-flight transactions.</summary>
+    public void StopAccepting() => Interlocked.Exchange(ref _stopping, 1);
+
     public void Dispose()
     {
+        StopAccepting();
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             foreach (var operation in _operations.Values) operation.Stop();
         }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        lock (_gate) return new ValueTask(Task.WhenAll(_workers));
     }
 
     private sealed class Operation : IAsyncDisposable
