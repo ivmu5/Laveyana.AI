@@ -136,3 +136,9 @@ a rich fixture copy, and verifies its metadata before deleting it. Android
 transport checks use a neutral dispatcher fixture; opt-in workload CI compiles
 the real Binder adapter and standalone APKs. Results must be read from the exact
 reviewed head. No device or live-account test is claimed.
+
+[Initial rich transport quick checks](https://github.com/ivmu5/Laveyana.AI/actions/runs/52454047572)
+passed all 84 deterministic scenario groups on Ubuntu and Windows (19 projects,
+one test analyzer warning CA2022, zero errors). The malformed-peer test now
+checks the return count of its deliberate one-byte EOF read. Verify the corrected
+head separately.

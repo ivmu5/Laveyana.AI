@@ -161,7 +161,7 @@ static async Task EnvelopeAsync()
         await AiIpcProtocol.WriteAsync(server, new AiIpcFrame(AiIpcFrameKind.RichEvent,
             Event: new(AiStreamEventKind.TextDelta, "legacy"),
             RichEvent: new(AiRichEventKind.TextDelta, "mixed")));
-        try { await server.ReadAsync(new byte[1]); }
+        try { Check(await server.ReadAsync(new byte[1]) == 0); }
         catch (IOException) { /* Client closed the malformed connection. */ }
     });
     try
