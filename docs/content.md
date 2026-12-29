@@ -41,7 +41,34 @@ are checked. No tool is automatically executed: applications decide whether
 to run an authorized separate operation and supply results explicitly.
 JSON structure is checked, not full JSON Schema semantics.
 
-The rich runtime is an in-process component verified using a fixture rich
-provider. Remote rich streaming and durable attachment/tool task payloads
-remain unimplemented. ChatGPT transport remains text-only and no real
-account is contacted by these tests.
+## Rich inference over local transports
+
+Desktop named-pipe protocol v2 and Binder support optional rich stream commands,
+with legacy fields unchanged. The authenticated principal selects an owner-bound
+runtime; the same provider/account authorization and admission limits apply.
+Unexpected mixed frames, invalid rich event shapes and incomplete streams fail.
+Desktop frames are capped at 1 MiB. Binder requests/replies are capped at 64 KiB
+encoded, with Unicode-safe 8,192-character text delta chunks; an oversized atomic
+tool event fails instead of being truncated. Large file bytes use the separate
+attachment transfer API, not inference frames. Cancel or dispose a stream to stop
+consumption and signal cooperative cancellation. Never automatically resubmit.
+
+The desktop test-fixture provider copies a scoped input into a new owned output.
+Android diagnostic fixture supports corresponding content and an explicitly
+enabled diagnostic tool declaration. These fixtures never call a live provider.
+An acknowledged output is still temporary and must be downloaded/verified before
+service restart; listing allows recovery if the stream fails after publication.
+
+Use `AiClientRouter.OpenConnectionAsync()` to select one backend for a workflow,
+then `RequireRich()`, `RequireAttachments()` or `RequireTasks()` on that connection.
+A service loss or missing provider capability does not switch backends. Embedded
+composition can supply `AiEmbeddedClient` with the same account/admission and
+content policy; it does not pretend to provide persistent service tasks.
+The composition root retains ownership of the optional attachment store.
+
+Tools remain caller-controlled data: receive a call, validate and authorize
+the external operation outside the runtime, and explicitly supply its result
+in a new rich request with the corresponding call history. There is no
+automatic retry, invocation or continuation. Durable tasks still accept text
+only; durable attachment lifetime and persisted rich/tool-result workflows
+require a distinct future schema. ChatGPT transport remains text-only.

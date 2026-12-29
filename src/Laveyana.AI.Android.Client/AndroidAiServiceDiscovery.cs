@@ -202,7 +202,7 @@ internal sealed class BindingConnection(Context context) : Java.Lang.Object, ISe
             {
                 request.WriteInterfaceToken(AndroidAiProtocol.Descriptor);
                 request.WriteByteArray(AndroidAiProtocol.Encode(call));
-                request.WriteStrongBinder(call.Command is AndroidAiCommand.Catalog or AndroidAiCommand.Stream ? _liveness : null);
+                request.WriteStrongBinder(call.Command is AndroidAiCommand.Catalog or AndroidAiCommand.Stream or AndroidAiCommand.StreamRich ? _liveness : null);
                 if (!binder.Transact(AndroidAiProtocol.TransactionCode, request, response, TransactionFlags.None))
                     throw AndroidBinderAiClient.Failure(AiServiceStatus.Incompatible);
                 response.ReadException();

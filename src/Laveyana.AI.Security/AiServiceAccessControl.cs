@@ -108,6 +108,11 @@ public sealed class AiServiceAccessControl
             ? gate.Registration
             : null;
 
+    /// <summary>Checks composition-time consistency without exposing configured account identifiers.</summary>
+    public bool MatchesProviderBinding(string providerId, string? accountId) =>
+        _providers.TryGetValue(providerId, out var gate) &&
+        StringComparer.Ordinal.Equals(accountId, gate.Binding.AccountId);
+
     public ValueTask<IDisposable> AcquireCatalogAsync(
         AiServiceClientRegistration client,
         string providerId,

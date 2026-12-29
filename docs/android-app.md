@@ -57,6 +57,17 @@ bash scripts/android/device-check.sh HOST_PIN attachments
 
 The file suite uploads a deterministic 70 KiB payload in small bounded chunks, verifies offset and SHA-256 metadata, downloads and compares every byte, and deletes the attachment. No provider file inference is implied by file transport. The denied case verifies that enumerating the file store fails closed (`CapabilityNotSupported` when the entire feature is disabled, or `AuthorizationDenied` when the service supports files but the client has no grant).
 
+The full diagnostic suite now also checks rich text. In the diagnostic Activity,
+choose **Run rich file echo** with file transfers enabled to verify a second,
+provider-published 70 KiB attachment by metadata and byte comparison, then delete
+both files. Use **Verify fixture tool is denied** while the fixture tool switch
+is off. Stop the host, enable **Allow only the diagnostic app to request the
+fixture tool**, save/start and choose **Run fixture tool data check**. That switch
+defaults off, applies only to the explicitly granted standard diagnostic package
+and authorizes one synthetic tool name. It returns tool-call data, never executes
+a tool. These rich scenarios require the updated APKs; the extra checks are
+manual Activity actions (not the existing shell scenarios).
+
 To test a same-signed app with the signature permission but no package grant, build another diagnostic APK from the same project with a different application ID. Preserve the first APK before rebuilding; use the same test signing key:
 
 ```sh

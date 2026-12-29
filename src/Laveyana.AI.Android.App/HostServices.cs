@@ -3,6 +3,7 @@ using global::Android.Content;
 using global::Android.Content.PM;
 using global::Android.OS;
 using Laveyana.AI.Abstractions;
+using Laveyana.AI.Content;
 using Laveyana.AI.Android.Host;
 using Laveyana.AI.Security;
 
@@ -40,6 +41,15 @@ public sealed class HostTransportService : AndroidAiService
     protected override AiServiceAccessControl CreateAccessControl() => RequireComposition().Access;
     protected override IEnumerable<AndroidClientGrant> GetClientGrants() => RequireComposition().Grants;
     protected override IEnumerable<string> GetAttachmentClientIds() => RequireComposition().AttachmentClientIds;
+    protected override Func<AiServiceClientRegistration, IAiRichClient?>? CreateRichClientFactory(
+        AiServiceAccessControl access, AiAttachmentStore? attachments)
+    {
+        var composition = RequireComposition();
+        if (!ReferenceEquals(access, composition.Access)) throw new InvalidOperationException("Mismatched host composition.");
+        if (!composition.FixtureEnabled) return null;
+        // Capture this generation, not mutable service state. Every invocation uses the verified registration.
+        return owner => new AiRichRuntime(composition.Registry, access, owner, attachments, composition.ToolPolicyFor(owner));
+    }
     private HostComposition RequireComposition() => _composition ?? throw new InvalidOperationException("The foreground controller did not activate this service.");
 
     public override void OnCreate()

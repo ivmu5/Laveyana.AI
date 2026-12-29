@@ -17,6 +17,7 @@ public sealed class MainActivity : Activity
     private EditText _grants = null!;
     private CheckBox _fixture = null!;
     private CheckBox _files = null!;
+    private CheckBox _fixtureTools = null!;
     private Button _start = null!;
     private Button _stop = null!;
     private Button _save = null!;
@@ -53,6 +54,9 @@ public sealed class MainActivity : Activity
         root.AddView(_fixture);
         _files = new CheckBox(this) { Text = "Allow all listed clients to upload and download their own service files" };
         root.AddView(_files);
+        _fixtureTools = new CheckBox(this) { Text = "Allow only the diagnostic app to request the fixture tool (no execution)" };
+        root.AddView(_fixtureTools);
+        _fixture.CheckedChange += (_, _) => { if (!_fixture.Checked) _fixtureTools.Checked = false; Refresh(); };
         _save = AddButton(root, "Save configuration", (_, _) => SaveConfiguration());
         _start = AddButton(root, "Save and start service", (_, _) => StartHost());
         _stop = AddButton(root, "Stop service", (_, _) => StopHost());
@@ -69,6 +73,7 @@ public sealed class MainActivity : Activity
             var config = HostConfigurationStore.Load(this);
             _fixture.Checked = config.FixtureEnabled;
             _files.Checked = config.FileTransfersEnabled;
+            _fixtureTools.Checked = config.FixtureEnabled && config.FixtureToolsEnabled;
             _grants.Text = string.Join("\n", config.Clients.Select(client => $"{client.PackageName}={client.CertificateSha256}"));
             _configurationReadable = true;
         }
@@ -100,6 +105,7 @@ public sealed class MainActivity : Activity
         _grants.Enabled = editable;
         _fixture.Enabled = editable;
         _files.Enabled = editable;
+        _fixtureTools.Enabled = editable && _fixture.Checked;
         _diagnostic.Enabled = editable && _hostPin is not null;
         _save.Enabled = editable;
         _start.Enabled = editable && _hostPin is not null;
@@ -135,7 +141,7 @@ public sealed class MainActivity : Activity
         if (!_configurationReadable || HostProcess.Phase != HostPhase.Stopped) return false;
         try
         {
-            _ = HostConfigurationStore.Edit(this, _fixture.Checked, _files.Checked, _grants.Text ?? "");
+            _ = HostConfigurationStore.Edit(this, _fixture.Checked, _files.Checked, _fixtureTools.Checked, _grants.Text ?? "");
             HostProcess.SetPhase(HostPhase.Stopped, "Configuration saved. Service stopped.");
             return true;
         }

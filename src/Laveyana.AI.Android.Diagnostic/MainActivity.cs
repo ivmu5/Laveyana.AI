@@ -43,6 +43,9 @@ public sealed class MainActivity : Activity
         AddButton(root, "Run waiting stream (for host death test)", "wait");
         AddButton(root, "Occupy both fixture slots (for client death test)", "wait-slots");
         AddButton(root, "Run file transfer checks (requires host opt-in)", "attachments");
+        AddButton(root, "Run rich file echo (requires file permission)", "rich-files");
+        AddButton(root, "Run fixture tool data check (requires tool opt-in)", "rich-tools");
+        AddButton(root, "Verify fixture tool is denied (tool opt-in off)", "rich-tools-denied");
         // Extras are an opt-in device test input. This diagnostic APK never accesses live providers.
         _pin.Text = Intent?.GetStringExtra("hostPin") ?? "";
         if (Intent?.GetStringExtra("scenario") is { } scenario)
@@ -123,7 +126,28 @@ public sealed class MainActivity : Activity
                 Report(runId, "PASS " + scenario);
                 return;
             }
-            if (scenario is "attachments" or "attachments-denied")
+            if (scenario is "rich-tools" or "rich-tools-denied")
+            {
+                Assert(client is IAiRichClient, "rich inference unavailable");
+                var rich = (IAiRichClient)client;
+                var request = RichRequest() with { Tools = [new("diagnostic_echo", "Synthetic fixture tool", "{\"type\":\"object\"}")] };
+                if (scenario == "rich-tools-denied")
+                {
+                    try { await foreach (var _ in rich.StreamRichAsync(request, timeout.Token)) { }
+                        throw new InvalidOperationException("Tool permission not enforced."); }
+                    catch (AiException exception) when (exception.Code == AiErrorCode.AuthorizationDenied) { }
+                }
+                else
+                {
+                    var events = await CollectRichAsync(rich, request, timeout.Token);
+                    Assert(events.Count(item => item.Kind == AiRichEventKind.ToolCall) == 1 &&
+                        events.Single(item => item.Kind == AiRichEventKind.ToolCall).ToolCall is { Name: "diagnostic_echo", ArgumentsJson: "{\"value\":\"fixture\"}" } &&
+                        events.All(item => item.Kind != AiRichEventKind.Attachment), "fixture tool data mismatch");
+                }
+                Report(runId, "PASS " + scenario);
+                return;
+            }
+            if (scenario is "attachments" or "attachments-denied" or "rich-files")
             {
                 Assert(client is IAiAttachmentClient, "attachment extension unavailable");
                 var attachments = (IAiAttachmentClient)client;
@@ -131,6 +155,11 @@ public sealed class MainActivity : Activity
                 {
                     try { await attachments.ListAttachmentsAsync(timeout.Token); throw new InvalidOperationException("File permission not enforced."); }
                     catch (AiException exception) when (exception.Code is AiErrorCode.AuthorizationDenied or AiErrorCode.CapabilityNotSupported) { }
+                }
+                else if (scenario == "rich-files")
+                {
+                    Assert(client is IAiRichClient, "rich inference unavailable");
+                    await CheckAttachmentsAsync(attachments, timeout.Token, (IAiRichClient)client);
                 }
                 else await CheckAttachmentsAsync(attachments, timeout.Token);
                 Report(runId, "PASS " + scenario);
@@ -157,6 +186,10 @@ public sealed class MainActivity : Activity
             Report(runId, "PASS cancellation and subsequent request");
             await Task.WhenAll(CheckStreamAsync(client, timeout.Token), CheckStreamAsync(client, timeout.Token));
             Report(runId, "PASS concurrent requests");
+            Assert(client is IAiRichClient, "rich inference unavailable");
+            var richText = await CollectRichAsync((IAiRichClient)client, RichRequest(), timeout.Token);
+            Assert(richText.All(item => item.Kind is AiRichEventKind.TextDelta or AiRichEventKind.Completed), "unexpected rich event");
+            Report(runId, "PASS rich text");
             Assert(client is IAiTaskClient, "durable task extension unavailable");
             await CheckDurableAsync((IAiTaskClient)client, timeout.Token);
             Report(runId, "PASS durable task and cursor replay");
@@ -221,7 +254,21 @@ public sealed class MainActivity : Activity
         await client.DeleteSessionAsync(session.Id, token);
     }
 
-    private static async Task CheckAttachmentsAsync(IAiAttachmentClient client, CancellationToken token)
+    private static AiRichRequest RichRequest() => new(Guid.NewGuid(), Provider, Model,
+        [new(AiRole.User, [new(AiContentKind.Text, "ok")])]);
+
+    private static async Task<List<AiRichStreamEvent>> CollectRichAsync(IAiRichClient client, AiRichRequest request, CancellationToken token)
+    {
+        var events = new List<AiRichStreamEvent>();
+        await foreach (var item in client.StreamRichAsync(request, token)) events.Add(item);
+        Assert(events.Count(item => item.Kind == AiRichEventKind.Completed) == 1 && events.Last().Kind == AiRichEventKind.Completed,
+            "rich terminal mismatch");
+        Assert(string.Concat(events.Where(item => item.Kind == AiRichEventKind.TextDelta).Select(item => item.Text)) == "diagnostic:rich",
+            "rich text mismatch");
+        return events;
+    }
+
+    private static async Task CheckAttachmentsAsync(IAiAttachmentClient client, CancellationToken token, IAiRichClient? rich = null)
     {
         var content = new byte[70 * 1024];
         for (var index = 0; index < content.Length; index++) content[index] = (byte)(index % 251);
@@ -242,6 +289,26 @@ public sealed class MainActivity : Activity
             Assert(chunk.Offset == offset && chunk.Bytes.Length > 0 && chunk.Bytes.SequenceEqual(content.Skip(offset).Take(chunk.Bytes.Length)), "download mismatch");
             offset += chunk.Bytes.Length;
             Assert(chunk.IsLast == (offset == content.Length), "download final marker mismatch");
+        }
+        if (rich is not null)
+        {
+            var request = RichRequest() with
+            {
+                Messages = [new(AiRole.User, [new(AiContentKind.File, AttachmentId: item.Id)])]
+            };
+            var events = await CollectRichAsync(rich, request, token);
+            var output = events.Single(value => value.Kind == AiRichEventKind.Attachment).Attachment ??
+                throw new InvalidOperationException("Missing rich attachment.");
+            Assert(output.Id != item.Id && output.Sha256 == hash && output.Length == item.Length &&
+                events.All(value => value.Kind != AiRichEventKind.ToolCall), "rich attachment metadata mismatch");
+            for (var offset = 0; offset < content.Length;)
+            {
+                var chunk = await client.ReadChunkAsync(output.Id, offset, 8 * 1024, token);
+                Assert(chunk.Offset == offset && chunk.Bytes.Length > 0 && chunk.Bytes.SequenceEqual(content.Skip(offset).Take(chunk.Bytes.Length)), "rich file echo mismatch");
+                offset += chunk.Bytes.Length;
+                Assert(chunk.IsLast == (offset == content.Length), "rich file final marker mismatch");
+            }
+            await client.DeleteAsync(output.Id, token);
         }
         await client.DeleteAsync(item.Id, token);
     }

@@ -16,6 +16,7 @@ public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
     private readonly AiServiceAccessControl _access;
     private readonly AiDurableTaskService? _durableTasks;
     private readonly AiAttachmentStore? _attachments;
+    private readonly Func<AiServiceClientRegistration, IAiRichClient?>? _richClientFactory;
     private readonly int _maximumOperations;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _idleTimeout;
@@ -27,12 +28,14 @@ public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
 
     public AndroidAiDispatcher(IAiClient runtime, AiServiceAccessControl access,
         int maximumOperations = 8, TimeSpan? operationTimeout = null, TimeSpan? idleTimeout = null,
-        AiDurableTaskService? durableTasks = null, AiAttachmentStore? attachments = null)
+        AiDurableTaskService? durableTasks = null, AiAttachmentStore? attachments = null,
+        Func<AiServiceClientRegistration, IAiRichClient?>? richClientFactory = null)
     {
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _access = access ?? throw new ArgumentNullException(nameof(access));
         _durableTasks = durableTasks;
         _attachments = attachments;
+        _richClientFactory = richClientFactory;
         _maximumOperations = maximumOperations is > 0 and <= 128 ? maximumOperations :
             throw new ArgumentOutOfRangeException(nameof(maximumOperations));
         _operationTimeout = operationTimeout ?? TimeSpan.FromMinutes(10);
@@ -62,6 +65,9 @@ public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
                         return new(AndroidAiReplyKind.Ready);
                     case AndroidAiCommand.Catalog:
                     case AndroidAiCommand.Stream:
+                    case AndroidAiCommand.StreamRich:
+                        if (call.Command == AndroidAiCommand.StreamRich && _richClientFactory is null)
+                            throw new AiException(AiErrorCode.CapabilityNotSupported, "Rich inference is not enabled.");
                         if (_operations.Count >= _maximumOperations ||
                             _operations.Values.Count(existing => ReferenceEquals(existing.Owner.Registration, principal.Registration)) >=
                             principal.Registration.MaximumOutstandingOperations)
@@ -126,6 +132,37 @@ public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
                 var models = await _runtime.GetModelsAsync(call.ProviderId!, operation.Token).ConfigureAwait(false);
                 await operation.WriteAsync(new(AndroidAiReplyKind.Catalog, operation.Id, Models: models)).ConfigureAwait(false);
             }
+            else if (call.Command == AndroidAiCommand.StreamRich)
+            {
+                // The owner-scoped rich runtime admits itself through the shared access policy.
+                // Acquiring another service lease here would deadlock at a concurrency limit of one.
+                var request = call.RichRequest!;
+                _access.AuthorizeStream(operation.Owner.Registration, new AiRequest(request.RequestId,
+                    request.ProviderId, request.ModelId, [], request.AccountId), operation.Token);
+                var client = _richClientFactory!(operation.Owner.Registration) ??
+                    throw new AiException(AiErrorCode.CapabilityNotSupported, "Rich inference is not enabled for this client.");
+                var events = client.StreamRichAsync(request, operation.Token) ?? throw RichProtocolError();
+                var completed = false;
+                await foreach (var value in events.WithCancellation(operation.Token).ConfigureAwait(false))
+                {
+                    operation.Token.ThrowIfCancellationRequested();
+                    if (completed || !AiRichWireProtocol.IsValidEvent(value)) throw RichProtocolError();
+                    if (value.Kind == AiRichEventKind.Completed)
+                    {
+                        completed = true;
+                        continue; // Confirm enumeration ends normally before exposing success.
+                    }
+                    if (value.Kind == AiRichEventKind.TextDelta)
+                    {
+                        foreach (var part in AiRichWireProtocol.SplitTextDelta(value, AndroidAiProtocol.MaximumRichTextDeltaCharacters))
+                            await WriteRichEventAsync(operation, part).ConfigureAwait(false);
+                    }
+                    else await WriteRichEventAsync(operation, value).ConfigureAwait(false);
+                }
+                operation.Token.ThrowIfCancellationRequested();
+                if (!completed) throw RichProtocolError();
+                await WriteRichEventAsync(operation, new(AiRichEventKind.Completed)).ConfigureAwait(false);
+            }
             else
             {
                 using var lease = await _access.AcquireStreamAsync(operation.Owner.Registration, call.Request!, operation.Token).ConfigureAwait(false);
@@ -155,6 +192,21 @@ public sealed class AndroidAiDispatcher : IDisposable, IAsyncDisposable
                 _operations.Remove(operation.Id);
             }
             await operation.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static AiException RichProtocolError() =>
+        new(AiErrorCode.ProviderProtocolViolation, "The rich inference stream violated the Binder protocol.");
+
+    private static async ValueTask WriteRichEventAsync(Operation operation, AiRichStreamEvent value)
+    {
+        var reply = new AndroidAiReply(AndroidAiReplyKind.RichEvent, operation.Id, RichEvent: value);
+        if (!AndroidAiProtocol.IsValidRichReply(reply, operation.Id, starting: false)) throw RichProtocolError();
+        try { await operation.WriteAsync(reply).ConfigureAwait(false); }
+        catch (AiException exception) when (exception.Code == AiErrorCode.InvalidRequest)
+        {
+            // Non-text records are atomic. Never truncate tool JSON or file metadata to fit a Parcel.
+            throw RichProtocolError();
         }
     }
 

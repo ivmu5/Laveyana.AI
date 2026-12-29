@@ -5,5 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Laveyana.AI.Content/Laveyana.AI.Content.csproj" />
+    <ProjectReference Include="../../src/Laveyana.AI.Service/Laveyana.AI.Service.csproj" />
   </ItemGroup>
 </Project>

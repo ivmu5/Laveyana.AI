@@ -37,6 +37,11 @@ public abstract class AndroidAiService : Service
     /// <summary>Explicit registered client IDs allowed to transfer temporary files. Empty disables transfer.</summary>
     protected virtual IEnumerable<string> GetAttachmentClientIds() => [];
 
+    /// <summary>Optional authenticated rich client factory for the current transport generation.
+    /// A returned client must enforce admission and authorization using the supplied registration.</summary>
+    protected virtual Func<AiServiceClientRegistration, IAiRichClient?>? CreateRichClientFactory(
+        AiServiceAccessControl access, AiAttachmentStore? attachments) => null;
+
     protected virtual AiTaskOptions CreateDurableTaskOptions() =>
         new() { MaximumEventCharacters = AndroidAiProtocol.MaximumDurableEventCharacters };
 
@@ -90,7 +95,8 @@ public abstract class AndroidAiService : Service
                         throw new InvalidOperationException("Private application storage is unavailable.");
                     attachments = new AiAttachmentStore(Path.Combine(privatePath, "ai-attachments"), access, attachmentClientIds);
                 }
-                dispatcher = new AndroidAiDispatcher(runtime, access, durableTasks: tasks, attachments: attachments);
+                dispatcher = new AndroidAiDispatcher(runtime, access, durableTasks: tasks, attachments: attachments,
+                    richClientFactory: CreateRichClientFactory(access, attachments));
                 var binder = new ServiceBinder(packages, grants, access, dispatcher);
                 _durableTasks = tasks;
                 _attachmentStore = attachments;
@@ -180,7 +186,7 @@ public abstract class AndroidAiService : Service
                 var liveness = data.ReadStrongBinder();
                 if (data.DataAvail() != 0)
                     throw new AiException(AiErrorCode.InvalidRequest, "Unexpected Binder request data.");
-                if (call.Command is AndroidAiCommand.Catalog or AndroidAiCommand.Stream)
+                if (call.Command is AndroidAiCommand.Catalog or AndroidAiCommand.Stream or AndroidAiCommand.StreamRich)
                 {
                     if (liveness is null) throw new AiException(AiErrorCode.InvalidRequest, "Client death token is required.");
                     death = new DeathLease(liveness);

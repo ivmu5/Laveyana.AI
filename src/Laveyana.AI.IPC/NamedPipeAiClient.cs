@@ -44,7 +44,7 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
 
         var frame = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
         ThrowRemoteError(frame);
-        if (frame.Kind != AiIpcFrameKind.Models || frame.Models is null || frame.TaskCommand is not null || frame.TaskResult is not null || frame.AttachmentCommand is not null || frame.AttachmentResult is not null ||
+        if (frame.Models is null || frame != new AiIpcFrame(AiIpcFrameKind.Models, Models: frame.Models) ||
             frame.Models.Any(model => model is null || string.IsNullOrWhiteSpace(model.Id) ||
                 string.IsNullOrWhiteSpace(model.DisplayName)) ||
             frame.Models.Select(model => model.Id).Distinct(StringComparer.Ordinal).Count() != frame.Models.Count)
@@ -74,7 +74,7 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
         {
             var frame = await ReadAsync(connection, cancellationToken).ConfigureAwait(false);
             ThrowRemoteError(frame);
-            if (frame.Kind != AiIpcFrameKind.Event || frame.Event is null || frame.TaskCommand is not null || frame.TaskResult is not null || frame.AttachmentCommand is not null || frame.AttachmentResult is not null)
+            if (frame.Event is null || frame != new AiIpcFrame(AiIpcFrameKind.Event, Event: frame.Event))
             {
                 throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Expected stream event.");
             }
@@ -177,6 +177,7 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
             challenge.Models is not null || challenge.Event is not null || challenge.Error is not null ||
             challenge.TaskCommand is not null || challenge.TaskResult is not null ||
             challenge.AttachmentCommand is not null || challenge.AttachmentResult is not null ||
+            challenge.RichRequest is not null || challenge.RichEvent is not null ||
             !_credential.VerifyServerProof(clientNonce, challenge.ServerNonce, challenge.Proof))
         {
             // Never disclose a client proof to a peer that did not prove its credential.
@@ -197,7 +198,8 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
             accepted.ProviderId is not null || accepted.Request is not null ||
             accepted.Models is not null || accepted.Event is not null || accepted.Error is not null ||
             accepted.TaskCommand is not null || accepted.TaskResult is not null ||
-            accepted.AttachmentCommand is not null || accepted.AttachmentResult is not null)
+            accepted.AttachmentCommand is not null || accepted.AttachmentResult is not null ||
+            accepted.RichRequest is not null || accepted.RichEvent is not null)
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Service authentication failed.");
         }
@@ -246,6 +248,8 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
 
         // The peer is not mutually authenticated yet. Provider-level failures and
         // locally meaningful connection-unavailable codes cannot be accepted from it.
+        if (frame.RichRequest is not null || frame.RichEvent is not null)
+            throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid handshake error.");
         var code = frame.Error?.Code switch
         {
             AiIpcErrorCode.ProtocolMismatch => AiIpcErrorCode.ProtocolMismatch,
@@ -263,7 +267,8 @@ public sealed partial class NamedPipeAiClient : AiAttachmentWireClient, IAiClien
         }
 
         var error = frame.Error;
-        if (error is null || !Enum.IsDefined(error.Code))
+        if (error is null || !Enum.IsDefined(error.Code) ||
+            frame != new AiIpcFrame(AiIpcFrameKind.Error, Error: error))
         {
             throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid remote error.");
         }

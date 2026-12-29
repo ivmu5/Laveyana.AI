@@ -26,10 +26,12 @@ public sealed class NamedPipeAiServiceHost
     private readonly AiServiceAccessControl? _accessControl;
     private readonly AiDurableTaskService? _tasks;
     private readonly AiAttachmentStore? _attachments;
+    private readonly Func<AiServiceClientRegistration, IAiRichClient?>? _richClientFactory;
     private int _running;
 
     public NamedPipeAiServiceHost(IAiClient runtime, NamedPipeAiServiceOptions options,
-        AiServiceAccessControl? accessControl = null, AiDurableTaskService? tasks = null, AiAttachmentStore? attachments = null)
+        AiServiceAccessControl? accessControl = null, AiDurableTaskService? tasks = null, AiAttachmentStore? attachments = null,
+        Func<AiServiceClientRegistration, IAiRichClient?>? richClientFactory = null)
     {
         ArgumentNullException.ThrowIfNull(runtime);
         ArgumentNullException.ThrowIfNull(options);
@@ -46,6 +48,7 @@ public sealed class NamedPipeAiServiceHost
         _accessControl = accessControl;
         _tasks = tasks;
         _attachments = attachments;
+        _richClientFactory = richClientFactory;
     }
 
     public async Task RunAsync(CancellationToken stoppingToken = default)
@@ -244,7 +247,8 @@ public sealed class NamedPipeAiServiceHost
             hello.ProviderId is not null || hello.Request is not null ||
             hello.Models is not null || hello.Event is not null || hello.Error is not null ||
             hello.TaskCommand is not null || hello.TaskResult is not null ||
-            hello.AttachmentCommand is not null || hello.AttachmentResult is not null)
+            hello.AttachmentCommand is not null || hello.AttachmentResult is not null ||
+            hello.RichRequest is not null || hello.RichEvent is not null)
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
         }
@@ -265,6 +269,7 @@ public sealed class NamedPipeAiServiceHost
             proof.Models is not null || proof.Event is not null || proof.Error is not null ||
             proof.TaskCommand is not null || proof.TaskResult is not null ||
             proof.AttachmentCommand is not null || proof.AttachmentResult is not null ||
+            proof.RichRequest is not null || proof.RichEvent is not null ||
             !client.Credential.VerifyClientProof(hello.ClientNonce, serverNonce, proof.Proof))
         {
             throw new AiIpcException(AiIpcErrorCode.AccessDenied, "Client authentication failed.");
@@ -305,7 +310,9 @@ public sealed class NamedPipeAiServiceHost
             request.Models is not null || request.Event is not null || request.Error is not null || request.TaskResult is not null ||
             (request.Kind != AiIpcFrameKind.TaskCommand && request.TaskCommand is not null) ||
             request.AttachmentResult is not null ||
-            (request.Kind != AiIpcFrameKind.AttachmentCommand && request.AttachmentCommand is not null))
+            (request.Kind != AiIpcFrameKind.AttachmentCommand && request.AttachmentCommand is not null) ||
+            request.RichEvent is not null ||
+            (request.Kind != AiIpcFrameKind.RichStream && request.RichRequest is not null))
         {
             throw new AiIpcException(AiIpcErrorCode.InvalidFrame, "Invalid IPC operation envelope.");
         }
@@ -339,6 +346,25 @@ public sealed class NamedPipeAiServiceHost
                 using var admission = await _accessControl!.AcquireStreamAsync(client, request.Request, cancellationToken)
                     .ConfigureAwait(false);
                 await StreamResponseAsync(stream, request.Request, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            case AiIpcFrameKind.RichStream when request.ProviderId is null && request.Request is null &&
+                request.RichRequest is { } richRequest:
+            {
+                if (_richClientFactory is null)
+                    throw new AiException(AiErrorCode.CapabilityNotSupported, "Rich streaming is not enabled.");
+                if (richRequest.RequestId == Guid.Empty || string.IsNullOrWhiteSpace(richRequest.ModelId) ||
+                    richRequest.Messages is not { Count: > 0 and <= 128 })
+                    throw new AiException(AiErrorCode.InvalidRequest, "A valid rich request is required.");
+                // The factory receives only the mutually authenticated principal. Apply the existing
+                // provider/account grants before creating a caller-scoped runtime. The rich runtime
+                // itself owns the admission lease, attachment checks, and tool policy.
+                _accessControl!.AuthorizeStream(client, new AiRequest(richRequest.RequestId,
+                    richRequest.ProviderId, richRequest.ModelId, [], richRequest.AccountId), cancellationToken);
+                var richClient = _richClientFactory(client) ??
+                    throw new AiException(AiErrorCode.CapabilityNotSupported, "Rich streaming is not enabled.");
+                await StreamRichResponseAsync(stream, richClient, richRequest, cancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -406,6 +432,35 @@ public sealed class NamedPipeAiServiceHost
         await AiIpcProtocol.WriteAsync(stream,
             new AiIpcFrame(AiIpcFrameKind.Event, Event: completed), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private static async ValueTask StreamRichResponseAsync(
+        Stream stream, IAiRichClient client, AiRichRequest request, CancellationToken cancellationToken)
+    {
+        var completed = false;
+        var events = client.StreamRichAsync(request, cancellationToken) ??
+            throw new AiException(AiErrorCode.ProviderProtocolViolation, "Missing rich stream.");
+        await foreach (var item in events.WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (completed || item is null || !AiRichWireProtocol.IsValidEvent(item))
+                throw new AiException(AiErrorCode.ProviderProtocolViolation, "Invalid rich stream event.");
+            if (item.Kind == AiRichEventKind.Completed)
+            {
+                // Commit terminal success only after enumeration ends normally.
+                completed = true;
+                continue;
+            }
+
+            await AiIpcProtocol.WriteAsync(stream, new AiIpcFrame(AiIpcFrameKind.RichEvent, RichEvent: item),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!completed)
+            throw new AiException(AiErrorCode.ProviderProtocolViolation, "Rich stream ended without completion.");
+        await AiIpcProtocol.WriteAsync(stream, new AiIpcFrame(AiIpcFrameKind.RichEvent,
+            RichEvent: new AiRichStreamEvent(AiRichEventKind.Completed)), cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task WatchDisconnectAsync(Stream connection, CancellationTokenSource operation)
