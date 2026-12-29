@@ -3,8 +3,11 @@ using System.Security.Cryptography;
 using System.Text;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.Content;
+using Laveyana.AI.Client;
 using Laveyana.AI.Core;
 using Laveyana.AI.Security;
+using Laveyana.AI.IPC;
+using Laveyana.AI.Service;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
@@ -14,7 +17,10 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Rich content, account alias and scoped generated attachment", Rich),
     ("Tool permission, history and unsupported content rejection", Denial),
     ("Provider tool, completion and attachment protocol violations", Protocol),
-    ("Input pins survive consumer cancellation and release on disposal", Pinning)
+    ("Input pins survive consumer cancellation and release on disposal", Pinning),
+    ("Shared rich event validation and Unicode splitting", RichWire),
+    ("Embedded workflow retains its selected backend and content policy", EmbeddedWorkflow),
+    ("Authenticated rich tool roundtrip requires a new explicit request", ToolRoundtrip)
 };
 foreach (var (name, run) in tests)
 {
@@ -22,6 +28,98 @@ foreach (var (name, run) in tests)
     Console.WriteLine($"PASS {name}");
 }
 Console.WriteLine($"Passed {tests.Length} content groups.");
+
+static Task RichWire()
+{
+    var original = new AiRichStreamEvent(AiRichEventKind.TextDelta, Text: "a😀b😀z");
+    Check(AiRichWireProtocol.IsValidEvent(original), "Valid Unicode delta");
+    var pieces = AiRichWireProtocol.SplitTextDelta(original, 2).ToArray();
+    Check(pieces.All(e => e.Text!.Length <= 2 && AiRichWireProtocol.IsValidEvent(e)), "Split broke Unicode");
+    Equal(original.Text, string.Concat(pieces.Select(e => e.Text)));
+    Check(!AiRichWireProtocol.IsValidEvent(new(AiRichEventKind.TextDelta, Text: "\uD800")), "Invalid surrogate");
+    Check(!AiRichWireProtocol.IsValidEvent(new(AiRichEventKind.Completed, Text: "")), "Unexpected terminal text");
+    Check(!AiRichWireProtocol.IsValidEvent(new(AiRichEventKind.ToolCall, ToolCall: new("id", "lookup", "{\"x\":1,\"x\":2}"))), "Duplicate JSON property");
+    Check(!AiRichWireProtocol.IsValidEvent(new(AiRichEventKind.ToolCall, ToolCall: new("id", "invalid name", "{}"))), "Invalid tool name");
+    Check(AiRichWireProtocol.IsValidEvent(new(AiRichEventKind.ToolCall, ToolCall: new("id", "lookup", "{\"x\":1}"))), "Valid tool call");
+    return Task.CompletedTask;
+}
+
+static async Task EmbeddedWorkflow()
+{
+    using var fixture = new Fixture();
+    using var store = fixture.Store();
+    var registry = new AiProviderRegistry([new AiProviderInstance("alias", new RichProvider(), "account")]);
+    var embedded = new AiEmbeddedClient(registry, fixture.Access, fixture.Owner, store,
+        new AiToolPolicy([new("alias", ["lookup"])]));
+    var discovery = new MutableDiscovery(new(AiServiceStatus.NotInstalled));
+    var router = new AiClientRouter(AiClientMode.Auto, discovery, () => embedded);
+    var connection = await router.OpenConnectionAsync();
+    Equal(AiConnectionKind.Embedded, connection.Kind);
+    Equal(1, discovery.Calls);
+    var files = connection.RequireAttachments();
+    var input = await Upload(files, [2, 4, 6], "image/png");
+    discovery.Result = new(AiServiceStatus.AccessDenied);
+    var rich = connection.RequireRich();
+    var output = await Collect(rich.StreamRichAsync(Request([new(AiContentKind.Image, AttachmentId: input.Id)],
+        Tools: [Tool()], required: AiCapabilities.Files)));
+    Equal(AiRichEventKind.Completed, output[^1].Kind);
+    Equal(1, discovery.Calls);
+    Equal(1, (await connection.Client.GetModelsAsync("alias")).Count);
+    try { connection.RequireTasks(); throw new InvalidOperationException("Embedded client emulated durable service tasks"); }
+    catch (AiException exception) when (exception.Code == AiErrorCode.CapabilityNotSupported) { }
+    try { await router.OpenConnectionAsync(); throw new InvalidOperationException("Auto fell back after denial"); }
+    catch (AiServiceConnectionException exception) when (exception.Status == AiServiceStatus.AccessDenied) { }
+    var noFiles = new AiEmbeddedClient(registry, fixture.Access, fixture.Owner);
+    await Error(AiErrorCode.CapabilityNotSupported, () => noFiles.ListAttachmentsAsync().AsTask());
+    await Error(AiErrorCode.AuthorizationDenied, () => Collect(noFiles.StreamRichAsync(
+        Request([new(AiContentKind.Text, Text: "test")], Tools: [Tool()]))));
+    var wrong = new AiServiceAccessControl([new("alias", "wrong")], [fixture.Owner]);
+    try { _ = new AiEmbeddedClient(registry, wrong, fixture.Owner); throw new InvalidOperationException("Wrong account accepted"); }
+    catch (ArgumentException) { }
+}
+
+static async Task ToolRoundtrip()
+{
+    using var fixture = new Fixture();
+    var provider = new RichProvider
+    {
+        Events = [new(AiRichEventKind.ToolCall, ToolCall: new("call-1", "lookup", "{\"value\":1}")), new(AiRichEventKind.Completed)]
+    };
+    var registry = new AiProviderRegistry([new AiProviderInstance("alias", provider, "account")]);
+    var pipe = "content-rich-" + Guid.NewGuid().ToString("N");
+    var host = new NamedPipeAiServiceHost(new AiRuntime(registry), new(pipe), fixture.Access,
+        richClientFactory: owner => new AiRichRuntime(registry, fixture.Access, owner, tools:
+            ReferenceEquals(owner, fixture.Owner) ? new AiToolPolicy([new("alias", ["lookup"])]) : AiToolPolicy.DenyAll));
+    using var stop = new CancellationTokenSource();
+    var running = host.RunAsync(stop.Token);
+    try
+    {
+        var client = new NamedPipeAiClient(pipe, credential: fixture.Owner.Credential);
+        var request = Request([new(AiContentKind.Text, Text: "Find the value.")], Tools: [Tool()]);
+        var events = await Collect(client.StreamRichAsync(request));
+        var call = events.Single(item => item.Kind == AiRichEventKind.ToolCall).ToolCall!;
+        Equal("call-1", call.Id);
+        Equal(1, provider.Calls);
+        var other = new NamedPipeAiClient(pipe, credential: fixture.Other.Credential);
+        await Error(AiErrorCode.AuthorizationDenied, () => Collect(other.StreamRichAsync(request)));
+        Equal(1, provider.Calls);
+
+        var history = request.Messages.Concat([
+            new AiRichMessage(AiRole.Assistant, [new(AiContentKind.ToolCall, ToolCall: call)]),
+            new AiRichMessage(AiRole.Tool, [new(AiContentKind.ToolResult, ToolResult: new(call.Id, "{\"result\":2}"))])
+        ]).ToArray();
+        provider.Events = [new(AiRichEventKind.TextDelta, Text: "2"), new(AiRichEventKind.Completed)];
+        var answer = await Collect(client.StreamRichAsync(request with { RequestId = Guid.NewGuid(), Messages = history }));
+        Equal(2, provider.Calls);
+        Equal("2", answer.Single(item => item.Kind == AiRichEventKind.TextDelta).Text);
+        Equal(AiRichEventKind.Completed, answer[^1].Kind);
+    }
+    finally
+    {
+        await stop.CancelAsync();
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+}
 
 static async Task Transfer()
 {
@@ -284,5 +382,18 @@ sealed class RichProvider : IAiRichProvider, IAiAccountBoundProvider
         yield return new(AiRichEventKind.Attachment, Attachment: attachment);
         yield return new(AiRichEventKind.ToolCall, ToolCall: new("call", "lookup", "{}"));
         yield return new(AiRichEventKind.Completed);
+    }
+}
+
+
+sealed class MutableDiscovery(AiServiceDiscoveryResult result) : IAiServiceDiscovery
+{
+    public AiServiceDiscoveryResult Result { get; set; } = result;
+    public int Calls { get; private set; }
+    public ValueTask<AiServiceDiscoveryResult> DiscoverAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Calls++;
+        return ValueTask.FromResult(Result);
     }
 }

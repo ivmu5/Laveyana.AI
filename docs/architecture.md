@@ -32,7 +32,7 @@ flowchart TD
 | Android.Transport | Platform-neutral bounded Binder command dispatcher |
 | Android.Client / Android.Host | Android explicit binding and package identity integration |
 | Tasks | Desktop and Android durable session/task backend, owner-scoped records and priority worker |
-| Content | Bounded owner-scoped attachment spool, typed rich runtime and tool declaration policy |
+| Content | Bounded owner-scoped attachment spool, typed rich runtime, embedded client and tool declaration policy |
 | Android.App / Android.Diagnostic | Standalone host and opt-in device diagnostics |
 
 Additional providers will be independently versioned. BrowserBridge is an independent optional
@@ -47,7 +47,9 @@ experimental integration and is not required by the public modules.
 - Auto prefers a trusted, compatible service; embedded fallback is allowed only after affirmative
   absence of installation. An installed-but-stopped or unreachable host is unavailable, not absent.
   Access denial, incompatible protocol, invalid configuration and interrupted streams do not fall back.
-- Keep host selection pinned through an operation. Never retry a dispatched operation implicitly.
+- Keep host selection pinned through an operation. Multi-step workflows use
+  `AiClientRouter.OpenConnectionAsync()` to pin one backend for file, rich and task calls.
+  Never retry a dispatched operation implicitly.
 - Text deltas are ordered and are followed by one validated terminal completion. Failure and
   cancellation never produce fabricated success.
 - A normal request identifier is not a durable idempotency key. The durable task API issues

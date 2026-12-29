@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Laveyana.AI.Abstractions;
+using Laveyana.AI.Tasks;
 
 namespace Laveyana.AI.Client;
 
@@ -31,7 +32,31 @@ public sealed class AiServiceConnectionException(AiServiceStatus status, string 
     public AiServiceStatus Status { get; } = status;
 }
 
-/// <summary>Selects a backend before each operation and never replays a dispatched request.</summary>
+public enum AiConnectionKind { Service, Embedded }
+
+/// <summary>A selected backend for a multi-step workflow. No automatic discovery or switching
+/// occurs on subsequent operations. Service restarts may invalidate ephemeral attachment IDs.
+/// Optional feature interfaces do not imply a particular provider or client grant.</summary>
+public sealed class AiClientConnection
+{
+    internal AiClientConnection(AiConnectionKind kind, IAiClient client)
+    {
+        Kind = kind;
+        Client = client;
+    }
+
+    public AiConnectionKind Kind { get; }
+    public IAiClient Client { get; }
+    public IAiRichClient RequireRich() => Client as IAiRichClient ?? throw Unsupported("rich inference");
+    public IAiAttachmentClient RequireAttachments() => Client as IAiAttachmentClient ?? throw Unsupported("attachment transfer");
+    public IAiTaskClient RequireTasks() => Client as IAiTaskClient ?? throw Unsupported("durable tasks");
+
+    private static AiException Unsupported(string feature) =>
+        new(AiErrorCode.CapabilityNotSupported, $"The selected backend does not expose {feature}.");
+}
+
+/// <summary>Selects a backend before each operation and never replays a dispatched request.
+/// Use OpenConnectionAsync for related calls using backend-specific file/session IDs.</summary>
 public sealed class AiClientRouter : IAiClient
 {
     private readonly AiClientMode _mode;
@@ -72,7 +97,7 @@ public sealed class AiClientRouter : IAiClient
         string providerId,
         CancellationToken cancellationToken = default)
     {
-        var client = await SelectAsync(cancellationToken).ConfigureAwait(false);
+        var client = (await OpenConnectionAsync(cancellationToken).ConfigureAwait(false)).Client;
         return await client.GetModelsAsync(providerId, cancellationToken).ConfigureAwait(false);
     }
 
@@ -80,7 +105,7 @@ public sealed class AiClientRouter : IAiClient
         AiRequest request,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var client = await SelectAsync(cancellationToken).ConfigureAwait(false);
+        var client = (await OpenConnectionAsync(cancellationToken).ConfigureAwait(false)).Client;
         await foreach (var streamEvent in client.StreamAsync(request, cancellationToken)
                            .WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -88,13 +113,15 @@ public sealed class AiClientRouter : IAiClient
         }
     }
 
-    private async ValueTask<IAiClient> SelectAsync(CancellationToken cancellationToken)
+    /// <summary>Resolve once, then use the returned client for all related calls.
+    /// Calling this method again is an explicit new selection, not an operation retry.</summary>
+    public async ValueTask<AiClientConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (_mode == AiClientMode.EmbeddedOnly)
         {
-            return _embedded!.Value;
+            return new(AiConnectionKind.Embedded, _embedded!.Value);
         }
 
         var result = await _discovery!.DiscoverAsync(cancellationToken).ConfigureAwait(false);
@@ -102,7 +129,7 @@ public sealed class AiClientRouter : IAiClient
 
         if (result.Status == AiServiceStatus.Available && result.Client is { } client)
         {
-            return client;
+            return new(AiConnectionKind.Service, client);
         }
 
         if (result.Status == AiServiceStatus.Available)
@@ -112,7 +139,7 @@ public sealed class AiClientRouter : IAiClient
 
         if (result.Status == AiServiceStatus.NotInstalled && _mode == AiClientMode.Auto)
         {
-            return _embedded!.Value;
+            return new(AiConnectionKind.Embedded, _embedded!.Value);
         }
 
         throw new AiServiceConnectionException(result.Status,

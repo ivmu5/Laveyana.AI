@@ -5,12 +5,13 @@ using Laveyana.AI.Abstractions;
 using Laveyana.AI.Android.Host;
 using Laveyana.AI.Android.Transport;
 using Laveyana.AI.Core;
+using Laveyana.AI.Content;
 using Laveyana.AI.Security;
 
 namespace Laveyana.AI.Android.App;
 
 internal sealed record ClientConfiguration(string PackageName, string CertificateSha256, string ClientId, string Credential);
-internal sealed record HostConfiguration(int Version, bool FixtureEnabled, ClientConfiguration[] Clients, bool FileTransfersEnabled = false);
+internal sealed record HostConfiguration(int Version, bool FixtureEnabled, ClientConfiguration[] Clients, bool FileTransfersEnabled = false, bool FixtureToolsEnabled = false);
 
 internal static class HostConfigurationStore
 {
@@ -34,7 +35,7 @@ internal static class HostConfigurationStore
         catch (FileNotFoundException) { return new(1, false, []); }
     }
 
-    public static HostConfiguration Edit(Context context, bool fixtureEnabled, bool fileTransfersEnabled, string grantsText)
+    public static HostConfiguration Edit(Context context, bool fixtureEnabled, bool fileTransfersEnabled, bool fixtureToolsEnabled, string grantsText)
     {
         // Never reset an unreadable configuration as if it were an empty configuration.
         var old = Load(context);
@@ -52,7 +53,7 @@ internal static class HostConfigurationStore
             clients.Add(old.Clients.FirstOrDefault(entry => entry.PackageName == package && entry.CertificateSha256 == pin)
                 ?? new ClientConfiguration(package, pin, $"android-{Guid.NewGuid():N}", Convert.ToBase64String(RandomNumberGenerator.GetBytes(AiClientCredential.KeySize))));
         }
-        var config = new HostConfiguration(1, fixtureEnabled, clients.ToArray(), fileTransfersEnabled);
+        var config = new HostConfiguration(1, fixtureEnabled, clients.ToArray(), fileTransfersEnabled, fixtureEnabled && fixtureToolsEnabled);
         Validate(config);
         Save(context, config);
         return config;
@@ -115,8 +116,12 @@ internal static class HostConfigurationStore
 }
 
 /// <summary>One immutable core/access/grant composition for one foreground generation.</summary>
-internal sealed record HostComposition(IAiClient Runtime, AiServiceAccessControl Access, IReadOnlyList<AndroidClientGrant> Grants, IReadOnlyList<string> AttachmentClientIds)
+internal sealed record HostComposition(IAiClient Runtime, AiServiceAccessControl Access, IReadOnlyList<AndroidClientGrant> Grants, IReadOnlyList<string> AttachmentClientIds, AiProviderRegistry Registry, bool FixtureEnabled, string? FixtureToolClientId)
 {
+    public AiToolPolicy ToolPolicyFor(AiServiceClientRegistration owner) => FixtureToolClientId == owner.Credential.ClientId
+        ? new AiToolPolicy([new KeyValuePair<string, IEnumerable<string>>(DiagnosticFixtureProvider.ProviderId, [DiagnosticFixtureProvider.ToolName])])
+        : AiToolPolicy.DenyAll;
+
     public static HostComposition Create(HostConfiguration config)
     {
         IAiProvider[] providers = config.FixtureEnabled ? [new DiagnosticFixtureProvider()] : [];
@@ -129,7 +134,11 @@ internal sealed record HostComposition(IAiClient Runtime, AiServiceAccessControl
             finally { CryptographicOperations.ZeroMemory(secret); }
         }).ToArray();
         var grants = config.Clients.Select(client => new AndroidClientGrant(client.PackageName, new AndroidSignerPin(client.CertificateSha256), client.ClientId)).ToArray();
-        return new(new AiRuntime(new AiProviderRegistry(providers)), new AiServiceAccessControl(bindings, registrations), grants,
-            config.FileTransfersEnabled ? config.Clients.Select(client => client.ClientId).ToArray() : []);
+        var registry = new AiProviderRegistry(providers);
+        var toolClientId = config.FixtureEnabled && config.FixtureToolsEnabled
+            ? config.Clients.FirstOrDefault(client => client.PackageName == "com.laveyana.ai.diagnostic")?.ClientId : null;
+        return new(new AiRuntime(registry), new AiServiceAccessControl(bindings, registrations), grants,
+            config.FileTransfersEnabled ? config.Clients.Select(client => client.ClientId).ToArray() : [],
+            registry, config.FixtureEnabled, toolClientId);
     }
 }

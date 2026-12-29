@@ -17,6 +17,7 @@
     <Project Path="tests/Laveyana.AI.Tasks.Tests/Laveyana.AI.Tasks.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Content.Tests/Laveyana.AI.Content.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Core.Tests/Laveyana.AI.Core.Tests.csproj" />
+    <Project Path="tests/Laveyana.AI.RichIPC.Tests/Laveyana.AI.RichIPC.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Host.Tests/Laveyana.AI.Host.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Platform.Tests/Laveyana.AI.Platform.Tests.csproj" />
     <Project Path="tests/Laveyana.AI.Providers.ChatGPT.Tests/Laveyana.AI.Providers.ChatGPT.Tests.csproj" />

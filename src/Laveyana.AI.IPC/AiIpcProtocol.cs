@@ -35,7 +35,9 @@ public enum AiIpcFrameKind
     TaskCommand = 10,
     TaskResult = 11,
     AttachmentCommand = 12,
-    AttachmentResult = 13
+    AttachmentResult = 13,
+    RichStream = 14,
+    RichEvent = 15
 }
 
 public sealed record AiIpcError(AiIpcErrorCode Code, AiErrorCode? ProviderCode = null);
@@ -55,7 +57,9 @@ public sealed record AiIpcFrame(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiTaskIpcCommand? TaskCommand = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiTaskIpcResult? TaskResult = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiAttachmentCommand? AttachmentCommand = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiAttachmentResult? AttachmentResult = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiAttachmentResult? AttachmentResult = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiRichRequest? RichRequest = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AiRichStreamEvent? RichEvent = null);
 
 /// <summary>One bounded frame per request, result or stream event.</summary>
 public static class AiIpcProtocol

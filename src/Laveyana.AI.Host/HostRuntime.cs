@@ -20,7 +20,8 @@ public static class AiHostRuntime
         IEnumerable<AiServiceClientRegistration> clients,
         CancellationToken stoppingToken = default,
         string? durableStoreDirectory = null,
-        string? attachmentStoreDirectory = null, IEnumerable<string>? attachmentClientIds = null)
+        string? attachmentStoreDirectory = null, IEnumerable<string>? attachmentClientIds = null,
+        IReadOnlyDictionary<string, AiToolPolicy>? richToolPolicies = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(providers);
@@ -46,13 +47,20 @@ public static class AiHostRuntime
         }
 
         var runtime = new AiRuntime(registry);
-        var access = new AiServiceAccessControl(bindingSnapshot, clients);
+        var registrations = clients.ToArray();
+        var access = new AiServiceAccessControl(bindingSnapshot, registrations);
+        var policies = richToolPolicies is null
+            ? new Dictionary<string, AiToolPolicy>(StringComparer.Ordinal)
+            : new Dictionary<string, AiToolPolicy>(richToolPolicies, StringComparer.Ordinal);
+        if (policies.Any(pair => pair.Value is null || access.FindClient(pair.Key) is null))
+            throw new ArgumentException("Rich tool policies must belong to registered clients.", nameof(richToolPolicies));
         await using var tasks = durableStoreDirectory is null ? null : new AiDurableTaskService(runtime, access, durableStoreDirectory);
         if ((attachmentStoreDirectory is null) != (attachmentClientIds is null))
             throw new ArgumentException("Attachment storage and explicit client grants must be configured together.");
         using var attachments = attachmentStoreDirectory is null ? null :
             new AiAttachmentStore(attachmentStoreDirectory, access, attachmentClientIds!);
-        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access, tasks, attachments);
+        var host = new NamedPipeAiServiceHost(runtime, new NamedPipeAiServiceOptions(manifest.PipeName), access, tasks, attachments,
+            owner => new AiRichRuntime(registry, access, owner, attachments, policies.GetValueOrDefault(owner.Credential.ClientId)));
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var dataTask = host.RunAsync(lifetime.Token);
         Task? controlTask = null;
@@ -83,16 +91,17 @@ public static class AiHostRuntime
 }
 
 /// <summary>Explicit development fixture, never registered in a default host.</summary>
-internal sealed class HostFixtureProvider : IAiProvider
+internal sealed class HostFixtureProvider : IAiRichProvider
 {
     public const string ProviderId = "test-echo";
     public const string ModelId = "echo";
     public string Id => ProviderId;
+    public AiCapabilities RichCapabilities => AiCapabilities.Text | AiCapabilities.Streaming | AiCapabilities.Files | AiCapabilities.Images;
     public ValueTask<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult<IReadOnlyList<AiModel>>(
-            [new(ModelId, "Explicit test fixture", AiCapabilities.Text | AiCapabilities.Streaming)]);
+            [new(ModelId, "Explicit test fixture", RichCapabilities)]);
     }
 
     public async IAsyncEnumerable<AiStreamEvent> StreamAsync(AiRequest request,
@@ -103,5 +112,27 @@ internal sealed class HostFixtureProvider : IAiProvider
         yield return new(AiStreamEventKind.TextDelta, request.Messages.LastOrDefault(m => m.Role == AiRole.User)?.Text ?? "No user message.");
         cancellationToken.ThrowIfCancellationRequested();
         yield return new(AiStreamEventKind.Completed);
+    }
+
+    public async IAsyncEnumerable<AiRichStreamEvent> StreamRichAsync(AiRichRequest request,
+        IAiProviderAttachments attachments, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var part in request.Messages.Where(message => message.Role == AiRole.User).SelectMany(message => message.Parts))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (part.Kind == AiContentKind.Text)
+                yield return new(AiRichEventKind.TextDelta, Text: part.Text);
+            else if (part.AttachmentId is { } id)
+            {
+                var metadata = attachments.GetInput(id);
+                using var input = attachments.OpenInput(id);
+                var output = await attachments.PublishAsync(new(metadata.Name, metadata.MediaType, metadata.Length, metadata.Sha256),
+                    input, cancellationToken).ConfigureAwait(false);
+                yield return new(AiRichEventKind.Attachment, Attachment: output);
+            }
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        yield return new(AiRichEventKind.Completed);
     }
 }

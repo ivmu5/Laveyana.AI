@@ -50,11 +50,25 @@ must be tracked separately. No release or live provider account has been enabled
   Temporary files expire on service generation change; see `docs/content.md`.
 - R04 remains gated; ChatGPT transport is text-only.
 
+## Rich transport and client workflow continuation
+
+- R06: rich streaming for the authenticated named-pipe and Binder data planes, with shared
+  strict event validation and Unicode-safe Binder text segmentation. The standalone
+  host composes the owner-bound runtime and explicit tool/attachment policy.
+- R06/R07: client workflow selection pins the backend for related calls; embedded
+  composition supports rich content with the same policy and does not emulate
+  persistent service tasks. Text-only legacy APIs and confirmed-absence fallback
+  are unchanged. See `docs/content.md`.
+- Quick CI includes desktop rich IPC, neutral Android rich dispatcher, embedded
+  workflow and real desktop host rich attachment checks; Android workload CI
+  compiles adapter and APK projects. The exact reviewed head must pass CI before
+  merge. Device tests and real account checks remain unperformed.
+
 ## Next compatible work
 
 1. Verify signed host/diagnostic APKs on Android devices, including process death
-   and foreground lifecycle; finish remote rich streaming and durable attachment
-   lifetime/tool results. Inspect only Android, Content, Tasks and affected contracts.
+   and foreground lifecycle; design durable attachment lifetime and persisted rich
+   tool-result workflows (current durable schema remains text-only). Inspect only Android, Content, Tasks and affected contracts.
 2. R07: independent provider repositories and LavForge integration. Separate provider packages
    only after a stable verified abstractions version is available. Preserve the current license.
 3. R08: remote transport and optional independent adapters. Remote security needs an explicit

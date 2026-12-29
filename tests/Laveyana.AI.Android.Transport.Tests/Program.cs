@@ -6,6 +6,7 @@ using Laveyana.AI.Security;
 using Laveyana.AI.IPC;
 using Laveyana.AI.Tasks;
 using Laveyana.AI.Content;
+using Laveyana.AI.Core;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
@@ -16,7 +17,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("Explicit cancellation and oversize output", CancellationAndSizeAsync),
     ("Durable Binder commands and bounded replay", DurableBinderAsync),
     ("Stopped generation rejects stale operations and drains", StopGenerationAsync),
-    ("Bounded Binder file transfer and authenticated ownership", AttachmentBinderAsync)
+    ("Bounded Binder file transfer and authenticated ownership", AttachmentBinderAsync),
+    ("Rich Binder framing, Unicode split, owner and tool policy", RichBinderAsync),
+    ("Rich Binder cancellation, malformed terminals and atomic size failure", RichFailureAsync)
 };
 foreach (var (name, run) in tests)
 {
@@ -34,6 +37,23 @@ static Task WireAndPinAsync()
     ExpectInvalid(() => AndroidAiProtocol.Decode<AndroidAiCall>([0xff]));
     ExpectInvalid(() => AndroidAiProtocol.Decode<AndroidAiCall>(new byte[AndroidAiProtocol.MaximumPayloadBytes + 1]));
     ExpectInvalid(() => AndroidAiProtocol.Encode(new AndroidAiCall(AndroidAiCommand.Catalog, ProviderId: new string('x', 65536))));
+    var rich = new AndroidAiCall(AndroidAiCommand.StreamRich, RichRequest: RichRequest());
+    var richRoundtrip = AndroidAiProtocol.Decode<AndroidAiCall>(AndroidAiProtocol.Encode(rich));
+    AndroidAiProtocol.Validate(richRoundtrip);
+    Check(richRoundtrip.RichRequest?.RequestId == rich.RichRequest!.RequestId);
+    ExpectInvalid(() => AndroidAiProtocol.Validate(rich with { Request = Request() }));
+    ExpectInvalid(() => AndroidAiProtocol.Validate(rich with { RichRequest = RichRequest() with { RequestId = Guid.Empty } }));
+    ExpectInvalid(() => AndroidAiProtocol.Validate(rich with { RichRequest = RichRequest() with { ProviderId = "" } }));
+    ExpectInvalid(() => AndroidAiProtocol.Validate(rich with { RichRequest = RichRequest() with { ModelId = " " } }));
+    ExpectInvalid(() => AndroidAiProtocol.Validate(rich with { Command = AndroidAiCommand.Catalog, ProviderId = "fixture" }));
+    ExpectInvalid(() => AndroidAiProtocol.Encode(rich with { RichRequest = RichRequest(new string('x', 65536)) }));
+    var operation = Guid.NewGuid();
+    var reply = new AndroidAiReply(AndroidAiReplyKind.RichEvent, operation, RichEvent: new(AiRichEventKind.TextDelta, "text"));
+    Check(AndroidAiProtocol.IsValidRichReply(reply, operation, false));
+    Check(!AndroidAiProtocol.IsValidRichReply(reply with { Event = new(AiStreamEventKind.Completed) }, operation, false));
+    Check(!AndroidAiProtocol.IsValidRichReply(reply, Guid.NewGuid(), false));
+    Check(!AndroidAiProtocol.IsValidRichReply(reply with { RichEvent = new(AiRichEventKind.Completed, "unexpected") }, operation, false));
+    Check(!AndroidAiProtocol.IsValidRichReply(new(AndroidAiReplyKind.Started, operation, RichEvent: reply.RichEvent), Guid.Empty, true));
     var certificate = new byte[] { 1, 2, 3 };
     var pin = new AndroidSignerPin(Convert.ToHexString(SHA256.HashData(certificate)));
     Check(pin.Matches([certificate]));
@@ -240,6 +260,140 @@ static async Task AttachmentBinderAsync()
     finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
 }
 
+static AiRichRequest RichRequest(string text = "hello") => new(Guid.NewGuid(), "fixture", "model",
+    [new(AiRole.User, [new(AiContentKind.Text, Text: text)])], AccountId: "account");
+
+static async Task RichBinderAsync()
+{
+    var (access, principal, other) = Configuration();
+    var root = Path.Combine(Path.GetTempPath(), "laveyana-android-rich-" + Guid.NewGuid().ToString("N"));
+    var legacy = new Runtime();
+    var provider = new RichProvider();
+    var registry = new AiProviderRegistry([provider]);
+    try
+    {
+        using var store = new AiAttachmentStore(root, access, ["first", "second"]);
+        var ownerFiles = store.Bind(principal.Registration);
+        var bytes = new byte[] { 1, 2, 3, 4 };
+        var metadata = new AiAttachmentUploadRequest("input.bin", "application/octet-stream", bytes.Length,
+            Convert.ToHexString(SHA256.HashData(bytes)));
+        var upload = await ownerFiles.BeginUploadAsync(metadata);
+        await ownerFiles.WriteChunkAsync(upload.Id, 0, bytes);
+        var input = await ownerFiles.CompleteUploadAsync(upload.Id);
+        var toolPolicy = new AiToolPolicy([new KeyValuePair<string, IEnumerable<string>>("fixture", ["test_tool"])]);
+        await using var dispatcher = new AndroidAiDispatcher(legacy, access, attachments: store,
+            richClientFactory: owner => new AiRichRuntime(registry, access, owner, store,
+                ReferenceEquals(owner, principal.Registration) ? toolPolicy : AiToolPolicy.DenyAll));
+        var request = RichRequest() with
+        {
+            Messages = [new(AiRole.User, [new(AiContentKind.Text, "hello"), new(AiContentKind.File, AttachmentId: input.Id)])],
+            Tools = [new("test_tool", "Synthetic tool", "{\"type\":\"object\"}")]
+        };
+        var call = AndroidAiProtocol.Decode<AndroidAiCall>(AndroidAiProtocol.Encode(
+            new AndroidAiCall(AndroidAiCommand.StreamRich, RichRequest: request)));
+        var id = Start(dispatcher, principal, call);
+        Check(dispatcher.Dispatch(other, new(AndroidAiCommand.Poll, id)).Error == AiErrorCode.AuthorizationDenied);
+        Check(dispatcher.Dispatch(other, new(AndroidAiCommand.Cancel, id)).Error == AiErrorCode.AuthorizationDenied);
+        var text = new System.Text.StringBuilder();
+        AiAttachment? output = null;
+        AiToolCall? tool = null;
+        var completed = 0;
+        var textParts = 0;
+        while (true)
+        {
+            var reply = AndroidAiProtocol.Decode<AndroidAiReply>(AndroidAiProtocol.Encode(await NextAsync(dispatcher, principal, id)));
+            Check(AndroidAiProtocol.IsValidRichReply(reply, id, false));
+            if (reply.Kind == AndroidAiReplyKind.Finished) break;
+            Check(reply.Kind == AndroidAiReplyKind.RichEvent && completed == 0);
+            var item = reply.RichEvent!;
+            switch (item.Kind)
+            {
+                case AiRichEventKind.TextDelta: text.Append(item.Text); textParts++; break;
+                case AiRichEventKind.Attachment: output = item.Attachment; break;
+                case AiRichEventKind.ToolCall: tool = item.ToolCall; break;
+                case AiRichEventKind.Completed: completed++; break;
+            }
+        }
+        Check(textParts > 2 && text.ToString() == RichProvider.Text && completed == 1 && tool?.Name == "test_tool");
+        var resultAttachment = output ?? throw new Exception("Missing rich attachment.");
+        Check(resultAttachment.Id != input.Id && resultAttachment.Sha256 == input.Sha256);
+        Check((await ownerFiles.ReadChunkAsync(resultAttachment.Id, 0, bytes.Length)).Bytes.SequenceEqual(bytes));
+        Check(provider.Calls == 1 && legacy.Calls == 0); // No double admission even with a provider limit of one.
+        var deniedTool = Start(dispatcher, other, new(AndroidAiCommand.StreamRich, RichRequest: request with { Messages = RichRequest().Messages }));
+        Check((await NextAsync(dispatcher, other, deniedTool)).Error == AiErrorCode.AuthorizationDenied);
+        var deniedFile = Start(dispatcher, other, new(AndroidAiCommand.StreamRich, RichRequest: request with { Tools = null }));
+        Check((await NextAsync(dispatcher, other, deniedFile)).Error == AiErrorCode.AuthorizationDenied);
+        Check(provider.Calls == 1);
+        await ownerFiles.DeleteAsync(resultAttachment.Id);
+        await ownerFiles.DeleteAsync(input.Id);
+    }
+    finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+}
+
+static async Task RichFailureAsync()
+{
+    var (access, principal, _) = Configuration();
+    var legacy = new Runtime();
+    var call = new AndroidAiCall(AndroidAiCommand.StreamRich, RichRequest: RichRequest());
+    await using (var disabled = new AndroidAiDispatcher(legacy, access))
+        Check(disabled.Dispatch(principal, call).Error == AiErrorCode.CapabilityNotSupported);
+    await using (var disabledOwner = new AndroidAiDispatcher(legacy, access, richClientFactory: _ => null))
+    {
+        var id = Start(disabledOwner, principal, call);
+        Check((await NextAsync(disabledOwner, principal, id)).Error == AiErrorCode.CapabilityNotSupported);
+    }
+    var factoryCalls = 0;
+    await using (var denied = new AndroidAiDispatcher(legacy, access, richClientFactory: _ =>
+    {
+        Interlocked.Increment(ref factoryCalls);
+        return new RichScriptClient([new(AiRichEventKind.Completed)]);
+    }))
+    {
+        foreach (var request in new[] { RichRequest() with { ProviderId = "other" }, RichRequest() with { AccountId = "other" } })
+        {
+            var id = Start(denied, principal, new(AndroidAiCommand.StreamRich, RichRequest: request));
+            Check((await NextAsync(denied, principal, id)).Error == AiErrorCode.AuthorizationDenied);
+        }
+        Check(factoryCalls == 0);
+    }
+    // A provider completion cannot escape if the stream duplicates it, violates its shape,
+    // omits it, or produces a non-text record whose serialized form exceeds the Binder limit.
+    AiRichStreamEvent[][] badStreams =
+    [
+        [new(AiRichEventKind.Completed), new(AiRichEventKind.Completed)],
+        [],
+        [new(AiRichEventKind.TextDelta, null)],
+        [new(AiRichEventKind.ToolCall, ToolCall: new("call", "test_tool", "{\"value\":\"" + new string('<', 12000) + "\"}"))]
+    ];
+    foreach (var script in badStreams)
+    {
+        await using var dispatcher = new AndroidAiDispatcher(legacy, access, richClientFactory: _ => new RichScriptClient(script));
+        var id = Start(dispatcher, principal, call);
+        Check((await NextAsync(dispatcher, principal, id)).Error == AiErrorCode.ProviderProtocolViolation);
+    }
+    var blocker = new RichScriptClient([], block: true);
+    await using (var dispatcher = new AndroidAiDispatcher(legacy, access, richClientFactory: _ => blocker))
+    {
+        using var disconnected = new CancellationTokenSource();
+        var started = dispatcher.Dispatch(principal, call, disconnected.Token);
+        Check(started.Kind == AndroidAiReplyKind.Started);
+        await blocker.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await disconnected.CancelAsync();
+        await blocker.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        dispatcher.StopAccepting();
+        Check(dispatcher.Dispatch(principal, call).Error == AiErrorCode.ProviderUnavailable);
+    }
+    var cancelled = new RichScriptClient([], block: true);
+    await using (var dispatcher = new AndroidAiDispatcher(legacy, access, richClientFactory: _ => cancelled))
+    {
+        var id = Start(dispatcher, principal, call);
+        await cancelled.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Check(dispatcher.Dispatch(principal, new(AndroidAiCommand.Cancel, id)).Kind == AndroidAiReplyKind.Finished);
+        await cancelled.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+    Check(legacy.Calls == 0);
+}
+
 static (AiServiceAccessControl, AndroidAiPrincipal, AndroidAiPrincipal) Configuration()
 {
     var first = Registration("first");
@@ -291,5 +445,49 @@ sealed class Runtime(bool block = false, bool oversized = false, string? durable
         }
         yield return new(AiStreamEventKind.TextDelta, durableText ?? (oversized ? new string('a', 65536) : "one"));
         yield return new(AiStreamEventKind.Completed);
+    }
+}
+
+sealed class RichScriptClient(AiRichStreamEvent[] script, bool block = false) : IAiRichClient
+{
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public async IAsyncEnumerable<AiRichStreamEvent> StreamRichAsync(AiRichRequest request,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        Entered.TrySetResult();
+        if (block)
+        {
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken); }
+            finally { Cancelled.TrySetResult(); }
+        }
+        foreach (var item in script) yield return item;
+    }
+}
+
+sealed class RichProvider : IAiRichProvider
+{
+    // A high surrogate lies on the first nominal chunk boundary; many escaped characters
+    // also verify that serialized frames stay under the 64 KiB limit.
+    public static string Text { get; } = new string('\u2603', 8191) + "\U0001F600" + new string('\n', 24000);
+    public int Calls;
+    public string Id => "fixture";
+    public AiCapabilities RichCapabilities => AiCapabilities.Text | AiCapabilities.Streaming | AiCapabilities.Files | AiCapabilities.Tools;
+    public ValueTask<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlyList<AiModel>>([new("model", "Model", RichCapabilities)]);
+    public IAsyncEnumerable<AiStreamEvent> StreamAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+        throw new InvalidOperationException("Rich requests must never be downgraded.");
+    public async IAsyncEnumerable<AiRichStreamEvent> StreamRichAsync(AiRichRequest request, IAiProviderAttachments attachments,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref Calls);
+        yield return new(AiRichEventKind.TextDelta, Text);
+        var id = request.Messages.SelectMany(message => message.Parts).Single(part => part.Kind == AiContentKind.File).AttachmentId!.Value;
+        var input = attachments.GetInput(id);
+        await using var source = attachments.OpenInput(id);
+        var output = await attachments.PublishAsync(new(input.Name, input.MediaType, input.Length, input.Sha256), source, cancellationToken);
+        yield return new(AiRichEventKind.Attachment, Attachment: output);
+        yield return new(AiRichEventKind.ToolCall, ToolCall: new("call", "test_tool", "{}"));
+        yield return new(AiRichEventKind.Completed);
     }
 }

@@ -138,7 +138,15 @@ static async Task RunLifecycleChecksAsync()
                 .DiscoverAsync()).Status);
         var available = await discovery.DiscoverAsync();
         Check.Equal(AiServiceStatus.Available, available.Status);
-        var client = available.Client ?? throw new InvalidOperationException("No service client.");
+        var embeddedStarts = 0;
+        var router = new AiClientRouter(AiClientMode.Auto, discovery, () =>
+        {
+            embeddedStarts++;
+            throw new InvalidOperationException("Embedded fallback after a service selection.");
+        });
+        var connection = await router.OpenConnectionAsync();
+        Check.Equal(AiConnectionKind.Service, connection.Kind);
+        var client = connection.Client;
         Check.Equal("echo", (await client.GetModelsAsync("test-echo")).Single().Id);
         var events = new List<AiStreamEvent>();
         await foreach (var item in client.StreamAsync(new AiRequest(Guid.NewGuid(), "test-echo", "echo",
@@ -151,7 +159,7 @@ static async Task RunLifecycleChecksAsync()
 
         // A submitted task outlives its individual IPC connection. Its session and event
         // cursor can be recovered independently, including after a real host restart.
-        var durable = (IAiTaskClient)client;
+        var durable = connection.RequireTasks();
         var session = await durable.CreateSessionAsync("test-echo", "echo");
         var task = await durable.SubmitAsync(session.Id, [new AiMessage(AiRole.User, "durable lifecycle")]);
         using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
@@ -169,7 +177,7 @@ static async Task RunLifecycleChecksAsync()
         Check.Equal(AiStreamEventKind.Completed, endPage.Events.Single().Value.Kind);
         Check.Equal(false, endPage.HasMore);
 
-        var files = (IAiAttachmentClient)client;
+        var files = connection.RequireAttachments();
         var payload = RandomNumberGenerator.GetBytes(80_003);
         var upload = await files.BeginUploadAsync(new("data.bin", "application/octet-stream", payload.Length,
             Convert.ToHexString(SHA256.HashData(payload))));
@@ -192,6 +200,21 @@ static async Task RunLifecycleChecksAsync()
         Check.Equal(attachment.Sha256, Convert.ToHexString(SHA256.HashData(downloaded.ToArray())));
         Check.Equal(1, (await files.ListAttachmentsAsync()).Count);
 
+        var rich = connection.RequireRich();
+        var richEvents = new List<AiRichStreamEvent>();
+        var richRequest = new AiRichRequest(Guid.NewGuid(), "test-echo", "echo",
+            [new(AiRole.User, [new(AiContentKind.Text, Text: "rich lifecycle"),
+                new(AiContentKind.File, AttachmentId: attachment.Id)])]);
+        await foreach (var item in rich.StreamRichAsync(richRequest)) richEvents.Add(item);
+        Check.Equal("rich lifecycle", string.Concat(richEvents.Where(item => item.Kind == AiRichEventKind.TextDelta).Select(item => item.Text)));
+        var copy = richEvents.Single(item => item.Kind == AiRichEventKind.Attachment).Attachment!;
+        Check.Equal(attachment.Sha256, copy.Sha256);
+        Check.Equal(attachment.Length, copy.Length);
+        Check.Equal(false, attachment.Id == copy.Id);
+        Check.Equal(AiRichEventKind.Completed, richEvents.Last().Kind);
+        Check.Equal(copy, await files.GetAttachmentAsync(copy.Id));
+        await files.DeleteAsync(copy.Id);
+
         var second = await new InstalledAiServiceDiscovery(store, secondCredential, 500).DiscoverAsync();
         Check.Equal(AiServiceStatus.Available, second.Status);
         var denied = await Check.ThrowsAsync<AiException>(() => second.Client!.GetModelsAsync("test-echo").AsTask());
@@ -207,6 +230,14 @@ static async Task RunLifecycleChecksAsync()
         await RunCliAsync(host, directory.Path, "stop", [], "stopped");
         await RunCliAsync(host, directory.Path, "status", [], "stopped");
         Check.Equal(AiServiceStatus.Unavailable, (await discovery.DiscoverAsync()).Status);
+        // A selected backend is never silently replaced after loss of the service.
+        try
+        {
+            await connection.Client.GetModelsAsync("test-echo");
+            throw new InvalidOperationException("A stopped service unexpectedly returned a catalog.");
+        }
+        catch (Laveyana.AI.IPC.AiIpcException) { }
+        Check.Equal(0, embeddedStarts);
 
         await RunCliAsync(host, directory.Path, "revoke", ["--client-id", "second-client"], "client-revoked");
         await RunCliAsync(host, directory.Path, "start", ["--test-fixture", "--attachment-clients", "platform-test"], "running");

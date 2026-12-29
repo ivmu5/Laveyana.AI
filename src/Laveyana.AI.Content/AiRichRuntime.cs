@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
 using Laveyana.AI.Abstractions;
 using Laveyana.AI.Core;
 using Laveyana.AI.Security;
@@ -14,8 +13,7 @@ public sealed class AiRichRuntime : IAiRichClient
 {
     private const AiCapabilities KnownCapabilities = AiCapabilities.Text | AiCapabilities.Streaming |
         AiCapabilities.Files | AiCapabilities.Images | AiCapabilities.Tools;
-    private const int MaximumJsonBytes = 16 * 1024;
-    private const int MaximumTextCharacters = 128 * 1024;
+    private const int MaximumTextCharacters = AiRichWireProtocol.MaximumTextCharacters;
     private readonly AiProviderRegistry _registry;
     private readonly AiRuntime _runtime;
     private readonly AiServiceAccessControl _access;
@@ -80,7 +78,7 @@ public sealed class AiRichRuntime : IAiRichClient
         await foreach (var item in events.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (completed || item is null) throw Protocol();
+            if (completed || item is null || !AiRichWireProtocol.IsValidEvent(item)) throw Protocol();
             switch (item.Kind)
             {
                 case AiRichEventKind.TextDelta when item.Text is not null &&
@@ -128,7 +126,7 @@ public sealed class AiRichRuntime : IAiRichClient
         foreach (var tool in definitions)
         {
             if (tool is null || !AiToolPolicy.ValidName(tool.Name) || tool.Description is null ||
-                tool.Description.Length > 1024 || !ValidJson(tool.InputSchemaJson, requireObject: true) ||
+                tool.Description.Length > 1024 || !AiRichWireProtocol.IsValidUnicode(tool.Description) || !AiRichWireProtocol.IsValidJson(tool.InputSchemaJson, requireObject: true) ||
                 !toolNames.Add(tool.Name))
                 throw Invalid("Invalid or duplicate tool declaration.");
             schemaBytes += Encoding.UTF8.GetByteCount(tool.InputSchemaJson);
@@ -157,7 +155,7 @@ public sealed class AiRichRuntime : IAiRichClient
                 switch (part.Kind)
                 {
                     case AiContentKind.Text when message.Role != AiRole.Tool && part.Text is not null &&
-                        part == new AiContentPart(AiContentKind.Text, Text: part.Text):
+                        part == new AiContentPart(AiContentKind.Text, Text: part.Text) && AiRichWireProtocol.IsValidUnicode(part.Text):
                         characters += part.Text.Length;
                         break;
                     case AiContentKind.File or AiContentKind.Image when message.Role == AiRole.User &&
@@ -179,7 +177,7 @@ public sealed class AiRichRuntime : IAiRichClient
                     case AiContentKind.ToolResult when message.Role == AiRole.Tool && part.ToolResult is { } result &&
                         part == new AiContentPart(part.Kind, ToolResult: result) &&
                         Identifier(result.CallId) && unanswered.Remove(result.CallId) &&
-                        ValidJson(result.ResultJson, requireObject: false):
+                        AiRichWireProtocol.IsValidJson(result.ResultJson, requireObject: false):
                         characters += result.ResultJson.Length;
                         required |= AiCapabilities.Tools;
                         break;
@@ -196,32 +194,10 @@ public sealed class AiRichRuntime : IAiRichClient
     }
 
     private static bool Identifier(string? id) => id is { Length: > 0 and <= 256 } &&
-        !string.IsNullOrWhiteSpace(id) && !id.Any(char.IsControl);
+        !string.IsNullOrWhiteSpace(id) && !id.Any(char.IsControl) && AiRichWireProtocol.IsValidUnicode(id);
     private static bool ValidCall(AiToolCall call, HashSet<string> allowed) =>
         Identifier(call.Id) && AiToolPolicy.ValidName(call.Name) && allowed.Contains(call.Name) &&
-        ValidJson(call.ArgumentsJson, requireObject: true);
-
-    private static bool ValidJson(string? value, bool requireObject)
-    {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > MaximumJsonBytes ||
-            Encoding.UTF8.GetByteCount(value) > MaximumJsonBytes) return false;
-        try
-        {
-            using var json = JsonDocument.Parse(value, new JsonDocumentOptions { MaxDepth = 32 });
-            return (!requireObject || json.RootElement.ValueKind == JsonValueKind.Object) && NoDuplicateKeys(json.RootElement);
-        }
-        catch (JsonException) { return false; }
-    }
-
-    private static bool NoDuplicateKeys(JsonElement element)
-    {
-        if (element.ValueKind == JsonValueKind.Object)
-        {
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            return element.EnumerateObject().All(property => names.Add(property.Name) && NoDuplicateKeys(property.Value));
-        }
-        return element.ValueKind != JsonValueKind.Array || element.EnumerateArray().All(NoDuplicateKeys);
-    }
+        AiRichWireProtocol.IsValidJson(call.ArgumentsJson, requireObject: true);
 
     private sealed record ValidatedRequest(AiRichRequest Request, AiCapabilities Required,
         Dictionary<Guid, AiContentKind> Attachments, HashSet<string> ToolNames, HashSet<string> CallIds);
